@@ -9,7 +9,10 @@ each download (a later phase).
 
 from __future__ import annotations
 
+import http.cookiejar
+import json
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -237,18 +240,49 @@ class ICloud:
             raise SignInError(f"Apple's sign-in service answered with an error: {error}") from error
 
         try:
-            if service.requires_2fa:
+            # Apple asks for a code after a password sign-in. A saved session it has just accepted
+            # (including one made with a passkey in Apple's own sign-in page) needs none, unless
+            # Apple says so itself (hsaChallengeRequired).
+            needs_code = asked["password"] or bool(service.data.get("hsaChallengeRequired"))
+            if needs_code and service.requires_2fa:
                 if not interactive:
-                    raise SignInError("Apple wants a two-factor code. Run `arbor login` in a terminal.")
+                    raise SignInError("Apple wants a two-factor code. Sign in again in Arbor.")
                 request_2fa(service, log, True)
-            elif service.requires_2sa:
+            elif needs_code and service.requires_2sa:
                 if not interactive:
-                    raise SignInError("Apple wants a verification code. Run `arbor login` in a terminal.")
+                    raise SignInError("Apple wants a verification code. Sign in again in Arbor.")
                 request_2sa(service, log)
             if adp_web_access:
                 service.request_pcs_consent("photos")
         except PyiCloudFailedMFAException as error:
             raise SignInError(str(error)) from error
+        self._service = service
+
+    def start_password_sign_in(self, password: str) -> "PendingSignIn":
+        """Sign in with a password; the caller then handles any code Apple asks for (see
+        PendingSignIn). If the saved session is still good, Apple isn't asked at all."""
+        try:
+            service = PyiCloudService(self._domain, self.apple_id, lambda: password, cookie_directory=str(self._session_dir))
+        except PyiCloudFailedLoginException as error:
+            raise SignInError("Apple didn't accept that email and password.") from error
+        except PyiCloudAPIResponseException as error:
+            raise SignInError(f"Apple's sign-in service answered with an error: {error}") from error
+        return PendingSignIn(self, service)
+
+    def adopt_web_session(self, cookies: list[dict[str, Any]], adp_web_access: bool = False) -> None:
+        """Use the sign-in made in Apple's own iCloud page (e.g. with a passkey): store its
+        cookies where icloudpd keeps its session, then let Apple confirm they work."""
+        jar_path, session_path = write_web_session(self._session_dir, self.apple_id, cookies)
+        try:
+            self.sign_in(lambda: None, False, adp_web_access)
+        except SignInError:
+            jar_path.unlink(missing_ok=True)
+            session_path.unlink(missing_ok=True)
+            raise SignInError(
+                "Apple didn't accept the sign-in from its page. Try again, or sign in with your password."
+            ) from None
+
+    def _adopt(self, service: PyiCloudService) -> None:
         self._service = service
 
     @property
@@ -282,3 +316,120 @@ class ICloud:
         if self._service is None:
             raise SignInError("Not signed in")
         return self._service
+
+
+class PendingSignIn:
+    """A password sign-in Apple has accepted, possibly waiting for a code. Mirrors what
+    icloudpd's request_2fa/request_2sa do in a terminal, one step at a time, for the app."""
+
+    def __init__(self, account: ICloud, service: PyiCloudService) -> None:
+        self._account = account
+        self._service = service
+        self._sms_phone: int | None = None
+        self._devices_2sa: list[dict[str, Any]] = []
+
+    @property
+    def needs(self) -> str | None:
+        """'2fa' (code on a trusted device or by text), '2sa' (older two-step) or None."""
+        if self._service.requires_2fa:
+            return "2fa"
+        if self._service.requires_2sa:
+            return "2sa"
+        return None
+
+    def phones(self) -> list[dict[str, Any]]:
+        try:
+            return [{"id": p.id, "number": p.obfuscated_number} for p in self._service.get_trusted_phone_numbers()]
+        except (PyiCloudAPIResponseException, KeyError, ValueError) as error:
+            log.warning("Could not list trusted phone numbers: %s", error)
+            return []
+
+    def security_key_challenge(self) -> dict[str, Any] | None:
+        try:
+            return self._service.get_security_key_challenge()
+        except PyiCloudAPIResponseException:
+            return None
+
+    def confirm_security_key(self, challenge: dict[str, Any]) -> bool:
+        return bool(self._service.confirm_security_key(challenge))
+
+    def push_to_devices(self) -> bool:
+        """Ask Apple to show a code on the account's Apple devices."""
+        try:
+            return bool(self._service.trigger_push_notification())
+        except PyiCloudAPIResponseException:
+            return False
+
+    def send_sms(self, phone_id: int) -> bool:
+        self._sms_phone = phone_id
+        return bool(self._service.send_2fa_code_sms(phone_id))
+
+    def devices_2sa(self) -> list[str]:
+        self._devices_2sa = list(self._service.trusted_devices)
+        return [d.get("deviceName") or f"Text to {d.get('phoneNumber', 'your phone')}" for d in self._devices_2sa]
+
+    def send_2sa(self, index: int) -> bool:
+        return bool(self._service.send_verification_code(self._devices_2sa[index]))
+
+    def check_code(self, code: str, device_index_2sa: int | None = None) -> bool:
+        try:
+            if device_index_2sa is not None:
+                return bool(self._service.validate_verification_code(self._devices_2sa[device_index_2sa], code))
+            if self._sms_phone is not None:
+                return bool(self._service.validate_2fa_code_sms(self._sms_phone, code))
+            return bool(self._service.validate_2fa_code(code))
+        except PyiCloudAPIResponseException as error:
+            log.info("Code not accepted: %s", error)
+            return False
+
+    def finish(self, adp_web_access: bool) -> bool:
+        if adp_web_access:
+            self._service.request_pcs_consent("photos")
+        self._account._adopt(self._service)  # noqa: SLF001
+        return bool(self._service.is_trusted_session)
+
+
+def _session_file_stem(apple_id: str) -> str:
+    # The same name icloudpd uses for an account's cookie and session files.
+    return "".join(c for c in apple_id if re.match(r"\w", c))
+
+
+def write_web_session(session_dir: Path, apple_id: str, cookies: list[dict[str, Any]]) -> tuple[Path, Path]:
+    """Store cookies from Apple's iCloud web sign-in in icloudpd's cookie file, and mark the
+    session so icloudpd checks it with Apple (instead of asking for a password).
+
+    Each cookie: {name, value, domain, path, secure, http_only, expires (unix time or None)}.
+    Only Apple's own domains are kept."""
+    session_dir.mkdir(parents=True, exist_ok=True)
+    stem = _session_file_stem(apple_id)
+    jar_path, session_path = session_dir / stem, session_dir / f"{stem}.session"
+    jar = http.cookiejar.LWPCookieJar(filename=str(jar_path))
+    kept = 0
+    for c in cookies:
+        domain = str(c.get("domain") or "").strip()
+        bare = domain.lstrip(".").lower()
+        if not bare or not (bare == "apple.com" or bare.endswith((".apple.com", "icloud.com"))):
+            continue
+        expires = c.get("expires")
+        jar.set_cookie(http.cookiejar.Cookie(
+            version=0, name=str(c["name"]), value=str(c.get("value", "")), port=None, port_specified=False,
+            domain=domain, domain_specified=domain.startswith("."), domain_initial_dot=domain.startswith("."),
+            path=str(c.get("path") or "/"), path_specified=True, secure=bool(c.get("secure")),
+            expires=int(expires) if expires else None, discard=not expires, comment=None, comment_url=None,
+            rest={"HttpOnly": ""} if c.get("http_only") else {}, rfc2109=False,
+        ))
+        kept += 1
+    if not kept:
+        raise SignInError("Apple's page didn't finish signing in. Try again.")
+    jar.save(ignore_discard=True, ignore_expires=True)
+
+    data: dict[str, Any] = {}
+    if session_path.exists():
+        try:
+            data = json.loads(session_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+    # Any value makes icloudpd validate the cookies first; the real token is in the cookies.
+    data["session_token"] = "web-sign-in"
+    session_path.write_text(json.dumps(data), encoding="utf-8")
+    return jar_path, session_path

@@ -113,23 +113,72 @@ fn start_job(app: AppHandle, state: State<'_, Job>, kind: String, selection: Opt
     if !matches!(kind.as_str(), "scan" | "download" | "verify") {
         return Err(format!("Unknown job {kind}"));
     }
+    let mut args = vec!["api".to_string(), kind.clone()];
+    if let Some(sel) = selection {
+        args.push("--selection".into());
+        args.push(sel);
+    }
+    spawn_job(app, &state, kind, args, None)
+}
+
+/// Signs in with the Apple Account password, inside the app. The password goes to the backend
+/// through its stdin (never the command line); Apple's code follows with `login_answer`.
+#[tauri::command]
+fn start_login(app: AppHandle, state: State<'_, Job>, apple_id: String, password: String, remember: bool, adp: bool) -> Result<(), String> {
+    let id = valid_apple_id(&apple_id)?;
+    if password.is_empty() {
+        return Err("Type your Apple Account password".into());
+    }
+    let first = serde_json::json!({ "apple_id": id, "password": password, "remember": remember, "adp": adp });
+    spawn_job(app, &state, "login".into(), vec!["api".into(), "login".into()], Some(first.to_string()))
+}
+
+/// Passes the user's answer to the running sign-in: {"code": "123456"}, {"sms": id} or {"device": n}.
+#[tauri::command]
+fn login_answer(state: State<'_, Job>, answer: Value) -> Result<(), String> {
+    let ok = match &answer {
+        Value::Object(m) if m.len() == 1 => {
+            m.get("code").is_some_and(Value::is_string) || m.get("sms").is_some_and(Value::is_i64) || m.get("device").is_some_and(Value::is_u64)
+        }
+        _ => false,
+    };
+    if !ok {
+        return Err("Unexpected answer".into());
+    }
+    let mut slot = state.running.lock().map_err(|e| e.to_string())?;
+    match slot.as_mut() {
+        Some((kind, stdin)) if kind == "login" => {
+            writeln!(stdin, "{answer}").and_then(|_| stdin.flush()).map_err(|e| e.to_string())
+        }
+        _ => Err("The sign-in has ended. Start it again.".into()),
+    }
+}
+
+fn valid_apple_id(apple_id: &str) -> Result<&str, String> {
+    let id = apple_id.trim();
+    if id.is_empty() || id.len() > 254 || id.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Enter the email address of your Apple Account".into());
+    }
+    Ok(id)
+}
+
+fn spawn_job(app: AppHandle, state: &State<'_, Job>, kind: String, args: Vec<String>, first_line: Option<String>) -> Result<(), String> {
     let mut slot = state.running.lock().map_err(|e| e.to_string())?;
     if let Some((running, _)) = slot.as_ref() {
         return Err(format!("Wait for the current {running} to finish, or stop it first"));
     }
-    let mut args = vec!["api", kind.as_str()];
-    if let Some(sel) = selection.as_deref() {
-        args.push("--selection");
-        args.push(sel);
-    }
-    let mut child = command(&app, &args, true)?
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut child = command(&app, &refs, true)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Could not start: {e}"))?;
-    let stdin = child.stdin.take().ok_or("No input pipe")?;
+    let mut stdin = child.stdin.take().ok_or("No input pipe")?;
     let stdout = child.stdout.take().ok_or("No output pipe")?;
+    if let Some(line) = first_line {
+        writeln!(stdin, "{line}").and_then(|_| stdin.flush()).map_err(|e| e.to_string())?;
+    }
     *slot = Some((kind.clone(), stdin));
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -164,20 +213,126 @@ fn running_job(state: State<'_, Job>) -> Option<String> {
     state.running.lock().ok().and_then(|s| s.as_ref().map(|(k, _)| k.clone()))
 }
 
-/// Opens a console window where the user types their password and Apple's code themselves.
-/// The app never sees either.
+const APPLE_SIGNIN: &str = "apple-signin";
+
+fn is_apple_host(host: &str) -> bool {
+    let host = host.trim_start_matches('.').to_ascii_lowercase();
+    ["apple.com", "icloud.com", "apple.com.cn", "icloud.com.cn"]
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// Opens Apple's own iCloud sign-in page in a separate, private window, where the user signs in
+/// the way Apple offers (a passkey from their iPhone: Windows shows the QR code). Arbor never
+/// sees a password or the passkey; once Apple has signed the page in, its session cookies go to
+/// the backend (through stdin), the window closes, and Apple is asked whether they work.
+/// That window can only show Apple's sites and can't call any of Arbor's commands.
 #[tauri::command]
-fn open_sign_in(app: AppHandle, apple_id: String, adp: bool) -> Result<(), String> {
-    let id = apple_id.trim();
-    if id.is_empty() || id.len() > 254 || id.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("Enter the email address of your Apple Account".into());
+async fn open_passkey_sign_in(app: AppHandle, apple_id: String, adp: bool) -> Result<(), String> {
+    // async: on Windows, creating a window from a synchronous command deadlocks.
+    let id = valid_apple_id(&apple_id)?.to_string();
+    if let Some(w) = app.get_webview_window(APPLE_SIGNIN) {
+        let _ = w.set_focus();
+        return Ok(());
     }
-    let mut args = vec!["login", "--apple-id", id, "--pause"];
-    if adp {
-        args.push("--adp");
+    let url = tauri::Url::parse("https://www.icloud.com/").map_err(|e| e.to_string())?;
+    let mut builder = tauri::WebviewWindowBuilder::new(&app, APPLE_SIGNIN, tauri::WebviewUrl::External(url))
+        .title("Sign in to iCloud (Apple's page)")
+        .inner_size(560.0, 760.0)
+        .min_inner_size(420.0, 560.0)
+        .incognito(true)
+        .on_navigation(|url| url.scheme() == "https" && url.host_str().is_some_and(is_apple_host));
+    if let Some(main) = app.get_webview_window("main") {
+        builder = builder.parent(&main).map_err(|e| e.to_string())?;
     }
-    command(&app, &args, false)?.spawn().map_err(|e| format!("Could not open the sign-in window: {e}"))?;
+    let window = builder.build().map_err(|e| format!("Could not open Apple's sign-in page: {e}"))?;
+    let _ = app.emit("signin-event", serde_json::json!({ "stage": "waiting" }));
+
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let mut seen_at: Option<std::time::Instant> = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let Some(w) = app.get_webview_window(APPLE_SIGNIN) else {
+                let _ = app.emit("signin-event", serde_json::json!({ "stage": "cancelled" }));
+                return;
+            };
+            if started.elapsed() > std::time::Duration::from_secs(15 * 60) {
+                let _ = w.close();
+                let _ = app.emit("signin-event", serde_json::json!({ "stage": "error", "message": "The sign-in took too long. Try again." }));
+                return;
+            }
+            let Ok(cookies) = w.cookies() else { continue };
+            let signed_in = ["X-APPLE-WEBAUTH-TOKEN", "X-APPLE-WEBAUTH-USER"]
+                .iter()
+                .all(|name| cookies.iter().any(|c| c.name() == *name && !c.value().is_empty()));
+            if !signed_in {
+                seen_at = None;
+                continue;
+            }
+            // Let iCloud finish setting its cookies (it signs into its services right after). After
+            // a password, Apple may still ask "Trust this browser?": give that a moment, since a
+            // trusted sign-in lasts longer.
+            if seen_at.is_none() {
+                let _ = app.emit("signin-event", serde_json::json!({ "stage": "checking" }));
+            }
+            let first = *seen_at.get_or_insert_with(std::time::Instant::now);
+            let trusted = cookies.iter().any(|c| c.name() == "X-APPLE-WEBAUTH-HSA-TRUST" && !c.value().is_empty());
+            let wait = if trusted { 3 } else { 25 };
+            if first.elapsed() < std::time::Duration::from_secs(wait) {
+                continue;
+            }
+            let list: Vec<Value> = cookies
+                .iter()
+                .filter(|c| c.domain().is_some_and(is_apple_host))
+                .map(|c| {
+                    serde_json::json!({
+                        "name": c.name(), "value": c.value(), "domain": c.domain(),
+                        "path": c.path().unwrap_or("/"), "secure": c.secure().unwrap_or(false),
+                        "http_only": c.http_only().unwrap_or(false),
+                        "expires": c.expires_datetime().map(|t| t.unix_timestamp()),
+                    })
+                })
+                .collect();
+            let _ = w.close();
+            let _ = app.emit("signin-event", serde_json::json!({ "stage": "checking" }));
+            let request = serde_json::json!({ "apple_id": id, "adp": adp, "cookies": list });
+            let result = run_with_input(&app, &["api", "import-web-session"], &request.to_string());
+            let event = match result {
+                Ok(v) if v["ok"] == true => serde_json::json!({ "stage": "done", "trusted": v["trusted"] }),
+                Ok(v) => serde_json::json!({ "stage": "error", "message": v["message"] }),
+                Err(e) => serde_json::json!({ "stage": "error", "message": e }),
+            };
+            let _ = app.emit("signin-event", event);
+            return;
+        }
+    });
+    let _ = window.set_focus();
     Ok(())
+}
+
+/// Closes Apple's sign-in window, if open (the sign-in is then cancelled).
+#[tauri::command]
+fn close_passkey_sign_in(app: AppHandle) {
+    if let Some(w) = app.get_webview_window(APPLE_SIGNIN) {
+        let _ = w.close();
+    }
+}
+
+/// Runs a backend command that reads one JSON line from stdin; returns its last JSON line.
+fn run_with_input(app: &AppHandle, args: &[&str], input: &str) -> Result<Value, String> {
+    let mut child = command(app, args, true)?
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    {
+        let mut stdin = child.stdin.take().ok_or("No input pipe")?;
+        writeln!(stdin, "{input}").map_err(|e| e.to_string())?;
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    last_json_line(&out)
 }
 
 #[tauri::command]
@@ -241,7 +396,10 @@ pub fn run() {
             start_job,
             stop_job,
             running_job,
-            open_sign_in,
+            start_login,
+            login_answer,
+            open_passkey_sign_in,
+            close_passkey_sign_in,
             sign_out,
             open_data_folder,
             open_volume

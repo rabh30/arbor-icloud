@@ -42,6 +42,12 @@ def data(conn: sqlite3.Connection) -> dict[str, Any]:
            FROM archive_files f JOIN assets a ON a.id = f.asset_id
            WHERE f.status = 'done' AND a.in_library = 1""").fetchone()
     failed = conn.execute("SELECT COUNT(*) FROM archive_files WHERE status = 'failed'").fetchone()[0]
+    check = conn.execute(
+        """SELECT MAX(verified_utc) AS checked_utc, SUM(verify_result = 'ok') AS ok,
+                  SUM(status = 'failed' AND verify_result IS NOT NULL AND verify_result != 'ok') AS problems,
+                  SUM(verified_utc IS NULL AND status = 'done') AS unchecked
+           FROM archive_files""").fetchone()
+    run = conn.execute("SELECT started_utc, finished_utc, status FROM download_runs ORDER BY id DESC LIMIT 1").fetchone()
     smart_scan = last_done["id"] if last_done else scan["id"]
     smart = {r["name"]: r["item_count"] for r in conn.execute(
         "SELECT name, item_count FROM smart_counts WHERE scan_id = ?", (smart_scan,))}
@@ -59,6 +65,9 @@ def data(conn: sqlite3.Connection) -> dict[str, Any]:
         "archived_bytes": archived["bytes"],
         "archived_items": archived["items"],
         "failed_files": failed,
+        "last_check": {"checked_utc": check["checked_utc"], "ok": check["ok"] or 0,
+                       "problems": check["problems"] or 0, "unchecked": check["unchecked"] or 0},
+        "last_run": dict(run) if run else None,
         "parts": parts,
         "years": years,
         "albums": albums,

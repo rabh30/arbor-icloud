@@ -3,9 +3,8 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { api, errorText, type Status } from "../backend";
 import type { SessionState } from "../App";
-import { bytes } from "../format";
+import { bytes, when } from "../format";
 import { Icon } from "../icons";
-import { SignInForm } from "./SignInForm";
 
 type Props = {
   status: Status | null;
@@ -13,9 +12,10 @@ type Props = {
   update: Update | null;
   setUpdate: (u: Update | null) => void;
   onSignedOut: () => Promise<void>;
+  onSignIn: () => void;
 };
 
-export function Settings({ status, session, update, setUpdate, onSignedOut }: Props) {
+export function Settings({ status, session, update, setUpdate, onSignedOut, onSignIn }: Props) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,16 +39,17 @@ export function Settings({ status, session, update, setUpdate, onSignedOut }: Pr
     <div className="stack narrow">
       <section className="card">
         <h2>Apple Account</h2>
-        <SignInForm
-          key={status.apple_id ?? ""}
-          initialId={status.apple_id ?? ""}
-          adp={status.adp_web_access}
-          cta={status.apple_id ? "Sign in again" : "Sign in"}
-          onSignIn={api.openSignIn}
-        />
         <div className="kv">
+          <div className="kv-row"><span>Account</span><span>{status.apple_id ?? "None"}</span></div>
           <div className="kv-row"><span>Status</span><span>{session.state === "ok" ? "Signed in" : session.state === "need-login" ? "Not signed in" : "Not checked"}</span></div>
+          {status.sign_in_method && (
+            <div className="kv-row"><span>Signed in with</span><span>{status.sign_in_method === "passkey" ? "Passkey (in Apple's page)" : "Password and code"}{status.signed_in_utc ? `, ${when(status.signed_in_utc)}` : ""}</span></div>
+          )}
           <div className="kv-row"><span>Password</span><span>{status.password_saved ? "Saved in Windows Credential Manager" : "Not saved"}</span></div>
+          <div className="kv-row"><span>Advanced Data Protection</span><span>{status.adp_web_access ? "Yes (web access)" : "No"}</span></div>
+        </div>
+        <div className="actions" style={{ marginTop: 12 }}>
+          <button className="btn" onClick={onSignIn}><Icon name="key" /> {status.apple_id ? "Sign in again" : "Sign in"}</button>
         </div>
         {status.apple_id && (
           <div className="danger">

@@ -42,7 +42,15 @@ export function Backup({ inv, volumes, session, jobs, active, startJob, stopJob,
     return () => window.clearTimeout(t);
   }, [sel, data, volumes, dl.running]);
 
-  if (!data) return <div className="empty">Scan the library first (on Overview) so Arbor knows what there is to back up.</div>;
+  if (!data)
+    return (
+      <div className="stack">
+        <Drives volumes={volumes} refresh={refresh} disabled={dl.running} />
+        <div className="empty">
+          Then scan the library (on Overview), so Arbor knows what there is to back up and you can choose what goes to these drives.
+        </div>
+      </div>
+    );
 
   const online = volumes.filter((v) => v.online);
   const fits = plan ? plan.todo_bytes <= plan.room_bytes : true;

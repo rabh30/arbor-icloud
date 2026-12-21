@@ -8,9 +8,12 @@ drives. It is an independent project, not made by Apple and not affiliated with 
 
 ## What it does
 
-- **Sign in** with your Apple Account. You type the password and Apple's two-factor code in a
-  sign-in window; Arbor never sees the code, never turns off any Apple security setting, and works
-  with Advanced Data Protection when "Access iCloud Data on the Web" is on.
+- **Sign in** with your Apple Account, in a pop-up: either with the passkey on your iPhone, in
+  Apple's own iCloud sign-in page (Windows shows a QR code to scan; Arbor never sees a password),
+  or with your password and Apple's two-factor code. The password goes only to Apple and is kept
+  only if you tick "Remember me" (in Windows Credential Manager). Arbor never turns off any Apple
+  security setting, and works with Advanced Data Protection when "Access iCloud Data on the Web"
+  is on.
 - **Scan** the library (read-only): every photo and video with its parts (original, Live Photo
   video, edited version, RAW), your albums and folders, and iCloud's own counts.
 - **Back up** what you choose: everything, photos or videos only, a range of years, chosen

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arbor-backend"
-version = "0.1.0"
+version = "0.2.0"
 description = "Arbor iCloud backend: iCloud Photos sign-in, inventory, archive downloads and verification"
 requires-python = ">=3.11,<3.16"
 # icloudpd is installed separately from requirements.txt (pinned source commit); see README.

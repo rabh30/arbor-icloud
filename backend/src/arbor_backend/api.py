@@ -71,6 +71,8 @@ def status(_args: argparse.Namespace) -> int:
         "apple_id": cfg.apple_id,
         "library": cfg.library,
         "adp_web_access": cfg.adp_web_access,
+        "sign_in_method": cfg.sign_in_method,
+        "signed_in_utc": cfg.signed_in_utc,
         "has_session": any(paths.session_dir().iterdir()),
         "password_saved": bool(cfg.apple_id and credentials.get_password(cfg.apple_id)),
         "data_dir": str(paths.data_dir()),
@@ -240,10 +242,23 @@ def verify(_args: argparse.Namespace) -> int:
         conn.close()
 
 
+def login(_args: argparse.Namespace) -> int:
+    from . import signin
+
+    return signin.login(emit)
+
+
+def import_web_session(_args: argparse.Namespace) -> int:
+    from . import signin
+
+    return signin.import_web_session(emit)
+
+
 COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "status": status, "session": session, "inventory": inventory, "volumes": volumes,
     "add-volume": add_volume, "set-keep-free": set_keep_free, "plan": plan,
     "scan": scan, "download": download, "verify": verify,
+    "login": login, "import-web-session": import_web_session,
 }
 
 

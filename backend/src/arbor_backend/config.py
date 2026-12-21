@@ -14,6 +14,8 @@ class Config:
     domain: str = "com"  # "cn" for accounts in mainland China
     library: str = "PrimarySync"
     adp_web_access: bool = False  # set when the account has Advanced Data Protection
+    sign_in_method: str | None = None  # "password" or "passkey", shown in the app
+    signed_in_utc: str | None = None  # when that sign-in happened
 
 
 def load() -> Config:

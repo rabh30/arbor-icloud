@@ -9,7 +9,36 @@ const PATHS = {
   dl: "M12 4v11M7 10l5 5 5-5M5 19h14",
   drive: "M3 13h18v6H3zM5 13l2-8h10l2 8M17 16h.01",
   check: "M5 12l4 4 10-10",
+  key: "M8 19a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM11 12l8-8M16 7l3 3M14 9l2 2",
+  lock: "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4",
+  shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4",
+  layers: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
+  x: "M6 6l12 12M18 6 6 18",
+  phone: "M7 2h10v20H7zM11 18h2",
+  face: "M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9v1.5M15 9v1.5M12 9v4h-1M9.5 16a3.5 3.5 0 0 0 5 0",
+  win: "M4 4h16v16H4zM4 9h16",
 } as const;
+
+export type IconName = keyof typeof PATHS;
+
+/** The cloud-to-drive picture from the sign-in pop-up: photo tiles fly from iCloud to a drive. */
+export function CloudToDrive({ small = false }: { small?: boolean }) {
+  return (
+    <div className={small ? "art small" : "art"} aria-hidden="true">
+      <svg className="art-cloud" viewBox="0 0 64 64" fill="none">
+        <path d="M18 46a12 12 0 1 1 3-23.6A15 15 0 0 1 49 26a10 10 0 0 1-2 20z" fill="#12343b" stroke="#5fd4e6" strokeWidth="2.5" />
+      </svg>
+      <svg className="art-drive" viewBox="0 0 64 64" fill="none">
+        <rect x="8" y="30" width="48" height="18" rx="5" fill="#12343b" stroke="#5fd4e6" strokeWidth="2.5" />
+        <path d="M14 30l6-16h24l6 16" stroke="#5fd4e6" strokeWidth="2.5" />
+        <circle cx="46" cy="39" r="2.5" fill="#5fd4e6" />
+      </svg>
+      {["#e8a35a", "#6cc3a0", "#b48ee6", "#5fa8e6"].map((c, i) => (
+        <i key={c} className="tile" style={{ background: c, animationDelay: `${i * 0.8}s` }} />
+      ))}
+    </div>
+  );
+}
 
 export function Icon({ name }: { name: keyof typeof PATHS }) {
   return (

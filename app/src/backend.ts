@@ -8,6 +8,8 @@ export type Status = {
   apple_id: string | null;
   library: string;
   adp_web_access: boolean;
+  sign_in_method: "password" | "passkey" | null;
+  signed_in_utc: string | null;
   has_session: boolean;
   password_saved: boolean;
   data_dir: string;
@@ -43,6 +45,8 @@ export type InventoryData = {
   archived_bytes: number;
   archived_items: number;
   failed_files: number;
+  last_check: { checked_utc: string | null; ok: number; problems: number; unchecked: number };
+  last_run: { started_utc: string; finished_utc: string | null; status: string } | null;
   parts: { kind: string; files: number; bytes: number }[];
   years: { year: string; photos: number; videos: number; bytes: number }[];
   albums: Album[];
@@ -135,7 +139,11 @@ export const api = {
     invoke<void>("start_job", { kind, selection: selection ? JSON.stringify(selection) : null }),
   stopJob: () => invoke<void>("stop_job"),
   runningJob: () => invoke<JobKind | null>("running_job"),
-  openSignIn: (appleId: string, adp: boolean) => invoke<void>("open_sign_in", { appleId, adp }),
+  startLogin: (appleId: string, password: string, remember: boolean, adp: boolean) =>
+    invoke<void>("start_login", { appleId, password, remember, adp }),
+  loginAnswer: (answer: { code: string } | { sms: number } | { device: number }) => invoke<void>("login_answer", { answer }),
+  openPasskeySignIn: (appleId: string, adp: boolean) => invoke<void>("open_passkey_sign_in", { appleId, adp }),
+  closePasskeySignIn: () => invoke<void>("close_passkey_sign_in"),
   signOut: () => invoke<void>("sign_out"),
   openDataFolder: () => invoke<void>("open_data_folder"),
   openVolume: (volumeId: string) => invoke<void>("open_volume", { volumeId }),
@@ -146,6 +154,36 @@ export function onJob(handler: (e: JobEvent) => void, onExit: (job: JobKind, cod
     listen<JobEvent>("job-event", (e) => handler(e.payload)),
     listen<{ job: JobKind; code: number | null }>("job-exit", (e) => onExit(e.payload.job, e.payload.code)),
   ]);
+}
+
+// Password sign-in, step by step (see arbor_backend/signin.py).
+export type LoginEvent = {
+  job: "login";
+  event: "need" | "finished" | "error";
+  what?: "code" | "device" | "security_key";
+  phones?: { id: number; number: string }[];
+  pushed?: boolean;
+  sms_sent?: boolean;
+  wrong?: boolean;
+  devices?: string[];
+  status?: "done" | "stopped";
+  trusted?: boolean;
+  password_saved?: boolean;
+  message?: string;
+};
+
+// Passkey sign-in in Apple's own page.
+export type SigninEvent = { stage: "waiting" | "checking" | "done" | "cancelled" | "error"; message?: string; trusted?: boolean };
+
+export function onLogin(handler: (e: LoginEvent) => void, onExit: (code: number | null) => void): Promise<UnlistenFn[]> {
+  return Promise.all([
+    listen<LoginEvent>("job-event", (e) => e.payload.job === "login" && handler(e.payload)),
+    listen<{ job: string; code: number | null }>("job-exit", (e) => e.payload.job === "login" && onExit(e.payload.code)),
+  ]);
+}
+
+export function onSignin(handler: (e: SigninEvent) => void): Promise<UnlistenFn> {
+  return listen<SigninEvent>("signin-event", (e) => handler(e.payload));
 }
 
 export function errorText(e: unknown): string {

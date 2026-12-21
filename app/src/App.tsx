@@ -6,6 +6,7 @@ import { Overview } from "./pages/Overview";
 import { Backup } from "./pages/Backup";
 import { Albums } from "./pages/Albums";
 import { Settings } from "./pages/Settings";
+import { SignInDialog } from "./pages/SignInDialog";
 import { Icon, Mark } from "./icons";
 
 export type Page = "overview" | "backup" | "albums" | "settings";
@@ -19,8 +20,8 @@ const PAGES: { id: Page; label: string; icon: Parameters<typeof Icon>[0]["name"]
   { id: "overview", label: "Overview", icon: "dash" },
   { id: "backup", label: "Backup", icon: "dl" },
   { id: "albums", label: "Albums", icon: "stack" },
-  { id: "settings", label: "Settings", icon: "set" },
 ];
+const SETTINGS = { id: "settings" as Page, label: "Settings", icon: "set" as const };
 
 export default function App() {
   const [page, setPage] = useState<Page>("overview");
@@ -32,6 +33,8 @@ export default function App() {
   const [session, setSession] = useState<SessionState>({ state: "unknown" });
   const [jobs, setJobs] = useState<Jobs>({ scan: idle, download: idle, verify: idle });
   const [update, setUpdate] = useState<Update | null>(null);
+  const [signIn, setSignIn] = useState(false);
+  const askedOnce = useRef(false);
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
@@ -64,9 +67,16 @@ export default function App() {
   useEffect(() => {
     refresh().then((s) => {
       if (s?.apple_id && s.has_session) checkSession();
-      else if (s) setSession({ state: "need-login" });
+      else if (s) {
+        setSession({ state: "need-login" });
+        // First start (or signed out): the sign-in pop-up opens by itself, once.
+        if (!askedOnce.current) {
+          askedOnce.current = true;
+          setSignIn(true);
+        }
+      }
     });
-    api.runningJob().then((k) => k && setJobs((j) => ({ ...j, [k]: { ...idle, running: true } })));
+    api.runningJob().then((k) => k && (k as string) !== "login" && setJobs((j) => ({ ...j, [k as JobKind]: { ...idle, running: true } })));
     check().then(setUpdate).catch(() => undefined); // quiet on start; Settings shows errors
   }, [refresh, checkSession]);
 
@@ -76,7 +86,7 @@ export default function App() {
       if (!focused) return;
       refresh().then((s) => {
         const cur = sessionRef.current.state;
-        if (s?.apple_id && s.has_session && (cur === "need-login" || cur === "unknown")) checkSession();
+        if (s?.apple_id && s.has_session && cur === "unknown") checkSession();
       });
     });
     return () => {
@@ -86,6 +96,7 @@ export default function App() {
 
   useEffect(() => {
     const handle = (e: JobEvent) => {
+      if ((e.job as string) === "login") return; // the sign-in pop-up handles those
       setJobs((j) => {
         const cur = j[e.job];
         if (e.event === "start" || e.event === "progress") return { ...j, [e.job]: { ...cur, running: true, progress: e, error: null } };
@@ -98,6 +109,7 @@ export default function App() {
       });
     };
     const un = onJob(handle, (job) => {
+      if ((job as string) === "login") return;
       setJobs((j) => ({ ...j, [job]: { ...j[job], running: false } }));
       refresh();
     });
@@ -122,7 +134,7 @@ export default function App() {
     }
   };
 
-  const title = PAGES.find((p) => p.id === page)!.label;
+  const title = [...PAGES, SETTINGS].find((p) => p.id === page)!.label;
   const props = { status, inv, volumes, session, jobs, active, startJob, stopJob: api.stopJob, refresh, setPage };
 
   return (
@@ -143,6 +155,11 @@ export default function App() {
               {p.id === "backup" && active === "download" && <i className="live-dot" />}
             </button>
           ))}
+          <div className="grow" />
+          <button className={page === "settings" ? "ni on" : "ni"} onClick={() => { setPage("settings"); refresh(); }} title={SETTINGS.label}>
+            <Icon name="set" />
+            <span>{SETTINGS.label}</span>
+          </button>
         </nav>
         <div className="acct" title={status?.apple_id ?? "Not signed in"}>
           <span className={`dot ${session.state === "ok" ? "ok" : session.state === "need-login" ? "warn" : ""}`} />
@@ -160,7 +177,13 @@ export default function App() {
             {update && (
               <button className="chip update" onClick={() => setPage("settings")}>Update {update.version} available</button>
             )}
-            {active && <div className="chip live">{{ scan: "Scanning", download: "Backing up", verify: "Checking" }[active]}</div>}
+            {active && (
+              <div className="chip live">
+                <i className="blink" />
+                {{ scan: "Scanning", download: "Backing up", verify: "Checking" }[active]}
+                {active === "download" && inv && inv.last_scan && inv.total_bytes ? ` · ${Math.floor((inv.archived_bytes / inv.total_bytes) * 100)}%` : ""}
+              </div>
+            )}
           </div>
         </header>
         <main className="main">
@@ -170,7 +193,7 @@ export default function App() {
               <button className="btn ghost sm" onClick={refresh}>Try again</button>
             </div>
           )}
-          {page === "overview" && <Overview {...props} onCheckSession={checkSession} />}
+          {page === "overview" && <Overview {...props} onCheckSession={checkSession} onSignIn={() => setSignIn(true)} />}
           {page === "backup" && <Backup {...props} />}
           {page === "albums" && <Albums inv={inv} />}
           {page === "settings" && (
@@ -179,6 +202,7 @@ export default function App() {
               session={session}
               update={update}
               setUpdate={setUpdate}
+              onSignIn={() => setSignIn(true)}
               onSignedOut={async () => {
                 setSession({ state: "need-login" });
                 await refresh();
@@ -187,6 +211,17 @@ export default function App() {
           )}
         </main>
       </div>
+      {signIn && (
+        <SignInDialog
+          status={status}
+          volumes={volumes}
+          inv={inv}
+          refresh={refresh}
+          onSignedIn={() => setSession({ state: "ok" })}
+          onClose={() => setSignIn(false)}
+          onScan={inv && inv.last_scan && inv.has_complete_scan ? null : () => startJob("scan")}
+        />
+      )}
     </div>
   );
 }
