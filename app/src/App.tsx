@@ -1,0 +1,205 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { api, errorText, onJob, type Inventory, type JobEvent, type JobKind, type Status, type Volume } from "./backend";
+import { Overview } from "./pages/Overview";
+import { Backup } from "./pages/Backup";
+import { Albums } from "./pages/Albums";
+import { Settings } from "./pages/Settings";
+import { Icon, Mark } from "./icons";
+
+export type Page = "overview" | "backup" | "albums" | "settings";
+export type SessionState = { state: "unknown" | "checking" | "ok" | "need-login"; message?: string };
+export type JobView = { running: boolean; progress: JobEvent | null; finished: JobEvent | null; error: string | null };
+export type Jobs = Record<JobKind, JobView>;
+
+const idle: JobView = { running: false, progress: null, finished: null, error: null };
+
+const PAGES: { id: Page; label: string; icon: Parameters<typeof Icon>[0]["name"] }[] = [
+  { id: "overview", label: "Overview", icon: "dash" },
+  { id: "backup", label: "Backup", icon: "dl" },
+  { id: "albums", label: "Albums", icon: "stack" },
+  { id: "settings", label: "Settings", icon: "set" },
+];
+
+export default function App() {
+  const [page, setPage] = useState<Page>("overview");
+  const [rail, setRail] = useState(false);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [inv, setInv] = useState<Inventory | null>(null);
+  const [volumes, setVolumes] = useState<Volume[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [session, setSession] = useState<SessionState>({ state: "unknown" });
+  const [jobs, setJobs] = useState<Jobs>({ scan: idle, download: idle, verify: idle });
+  const [update, setUpdate] = useState<Update | null>(null);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+
+  const active = (Object.keys(jobs) as JobKind[]).find((k) => jobs[k].running) ?? null;
+
+  const checkSession = useCallback(async () => {
+    setSession({ state: "checking" });
+    try {
+      const s = await api.session();
+      setSession(s.ok ? { state: "ok" } : { state: "need-login", message: s.message });
+    } catch (e) {
+      setSession({ state: "unknown", message: errorText(e) });
+    }
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [s, i, v] = await Promise.all([api.status(), api.inventory(), api.volumes()]);
+      setStatus(s);
+      setInv(i);
+      setVolumes(v);
+      setLoadError(null);
+      return s;
+    } catch (e) {
+      setLoadError(errorText(e));
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh().then((s) => {
+      if (s?.apple_id && s.has_session) checkSession();
+      else if (s) setSession({ state: "need-login" });
+    });
+    api.runningJob().then((k) => k && setJobs((j) => ({ ...j, [k]: { ...idle, running: true } })));
+    check().then(setUpdate).catch(() => undefined); // quiet on start; Settings shows errors
+  }, [refresh, checkSession]);
+
+  // Coming back to the window (e.g. from the sign-in window or after plugging in a drive): reload.
+  useEffect(() => {
+    const un = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (!focused) return;
+      refresh().then((s) => {
+        const cur = sessionRef.current.state;
+        if (s?.apple_id && s.has_session && (cur === "need-login" || cur === "unknown")) checkSession();
+      });
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, [refresh, checkSession]);
+
+  useEffect(() => {
+    const handle = (e: JobEvent) => {
+      setJobs((j) => {
+        const cur = j[e.job];
+        if (e.event === "start" || e.event === "progress") return { ...j, [e.job]: { ...cur, running: true, progress: e, error: null } };
+        if (e.event === "finished") return { ...j, [e.job]: { ...cur, running: false, finished: e } };
+        if (e.need === "login") {
+          setSession({ state: "need-login" });
+          return { ...j, [e.job]: { ...cur, running: false, error: "Sign in first." } };
+        }
+        return { ...j, [e.job]: { ...cur, running: false, error: e.message ?? "Something went wrong" } };
+      });
+    };
+    const un = onJob(handle, (job) => {
+      setJobs((j) => ({ ...j, [job]: { ...j[job], running: false } }));
+      refresh();
+    });
+    // Refresh counts now and then while a backup runs.
+    const timer = window.setInterval(() => {
+      api.runningJob().then((k) => {
+        if (k === "download") api.inventory().then(setInv).catch(() => undefined);
+      });
+    }, 15000);
+    return () => {
+      un.then((fs) => fs.forEach((f) => f()));
+      window.clearInterval(timer);
+    };
+  }, [refresh]);
+
+  const startJob = async (kind: JobKind, selection?: Parameters<typeof api.startJob>[1]) => {
+    setJobs((j) => ({ ...j, [kind]: { running: true, progress: null, finished: null, error: null } }));
+    try {
+      await api.startJob(kind, selection);
+    } catch (e) {
+      setJobs((j) => ({ ...j, [kind]: { ...j[kind], running: false, error: errorText(e) } }));
+    }
+  };
+
+  const title = PAGES.find((p) => p.id === page)!.label;
+  const props = { status, inv, volumes, session, jobs, active, startJob, stopJob: api.stopJob, refresh, setPage };
+
+  return (
+    <div className={rail ? "app rail" : "app"}>
+      <aside className="side">
+        <div className="brand">
+          <Mark />
+          <span className="brand-name">Arbor iCloud</span>
+          <button className="icon-btn" title={rail ? "Show sidebar" : "Shrink sidebar"} onClick={() => setRail(!rail)}>
+            <Icon name="side" />
+          </button>
+        </div>
+        <nav className="nav">
+          {PAGES.map((p) => (
+            <button key={p.id} className={page === p.id ? "ni on" : "ni"} onClick={() => { setPage(p.id); refresh(); }} title={p.label}>
+              <Icon name={p.icon} />
+              <span>{p.label}</span>
+              {p.id === "backup" && active === "download" && <i className="live-dot" />}
+            </button>
+          ))}
+        </nav>
+        <div className="acct" title={status?.apple_id ?? "Not signed in"}>
+          <span className={`dot ${session.state === "ok" ? "ok" : session.state === "need-login" ? "warn" : ""}`} />
+          <span className="acct-id">{status?.apple_id ?? "Not signed in"}</span>
+        </div>
+      </aside>
+
+      <div className="mainwrap">
+        <header className="top">
+          <div>
+            <div className="crumb">Arbor iCloud</div>
+            <h1>{title}</h1>
+          </div>
+          <div className="top-right">
+            {update && (
+              <button className="chip update" onClick={() => setPage("settings")}>Update {update.version} available</button>
+            )}
+            {active && <div className="chip live">{{ scan: "Scanning", download: "Backing up", verify: "Checking" }[active]}</div>}
+          </div>
+        </header>
+        <main className="main">
+          {loadError && (
+            <div className="note bad stack-gap">
+              <b>The backend didn't answer.</b> {loadError}
+              <button className="btn ghost sm" onClick={refresh}>Try again</button>
+            </div>
+          )}
+          {page === "overview" && <Overview {...props} onCheckSession={checkSession} />}
+          {page === "backup" && <Backup {...props} />}
+          {page === "albums" && <Albums inv={inv} />}
+          {page === "settings" && (
+            <Settings
+              status={status}
+              session={session}
+              update={update}
+              setUpdate={setUpdate}
+              onSignedOut={async () => {
+                setSession({ state: "need-login" });
+                await refresh();
+              }}
+            />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export type PageProps = {
+  status: Status | null;
+  inv: Inventory | null;
+  volumes: Volume[];
+  session: SessionState;
+  jobs: Jobs;
+  active: JobKind | null;
+  startJob: (kind: JobKind, selection?: Parameters<typeof api.startJob>[1]) => Promise<void>;
+  stopJob: () => Promise<void>;
+  refresh: () => Promise<Status | null>;
+  setPage: (p: Page) => void;
+};

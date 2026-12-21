@@ -1,0 +1,54 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Arbor iCloud",
+  "mainBinaryName": "Arbor iCloud",
+  "version": "0.1.0",
+  "identifier": "app.arbor-icloud.desktop",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Arbor iCloud",
+        "width": 1240,
+        "height": 800,
+        "minWidth": 940,
+        "minHeight": 620,
+        "backgroundColor": "#000000"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "publisher": "rabh30",
+    "copyright": "Arbor iCloud contributors. Not affiliated with Apple.",
+    "shortDescription": "Keep a complete, verified archive of your iCloud Photos on your own drives",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "resources": {
+      "../../backend/dist/arbor-backend/": "backend/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVERUI5OUZDRUY5RDE4RjIKUldUeUdKM3YvSm5yN2FsSUl5WUJsWDFSOWVlOWxiUllXWHp0dkl2NDMxeUQrb2J6WUhTZWs0encK",
+      "endpoints": ["https://github.com/rabh30/arbor-icloud/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

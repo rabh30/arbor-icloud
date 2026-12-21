@@ -1,0 +1,79 @@
+# --- Never commit: secrets, sessions, personal data -------------------------
+# Update-signing private key and its password (back these up privately: without them no
+# update can be published to existing installs)
+.secrets/
+# Local test data, caches and scratch (tests and builds keep everything in here)
+.dev/
+# Private planning pages (they describe the owner's own library and drives)
+docs/
+# Apple session cookies / tokens (Arbor keeps them in %LOCALAPPDATA%\Arbor iCloud\session,
+# these patterns are a second line of defence if one is ever copied into the repo)
+session/
+*.session
+*cookie*
+*.cookiejar
+.env
+.env.*
+*.pem
+*.key
+*.minisign
+*.p12
+*.pfx
+tauri-signing*
+
+# Local databases and app data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+arbor-data/
+config.json
+
+# Personal media and backups (the archive never belongs in git)
+*.heic
+*.HEIC
+*.heif
+*.jpg
+*.JPG
+*.jpeg
+*.png
+*.PNG
+*.mov
+*.MOV
+*.mp4
+*.MP4
+*.dng
+*.DNG
+*.part
+.arbor-volume.json
+arbor-manifest.jsonl
+.arbor-partial/
+
+# --- Build output and tooling --------------------------------------------
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+node_modules/
+app/src-tauri/target/
+app/src-tauri/gen/
+
+# The app's own icons are the one exception to the image rules above
+!app/src-tauri/icons/
+!app/src-tauri/icons/*.png
+*.log
+logs/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store

@@ -1,0 +1,66 @@
+# Builds the Windows installer and publishes it as a GitHub release when a version tag is pushed
+# (git tag v0.2.0 && git push origin v0.2.0). The release also carries latest.json, which installed
+# copies of Arbor iCloud read to find and verify updates.
+#
+# Needs two repository secrets (Settings > Secrets and variables > Actions):
+#   TAURI_SIGNING_PRIVATE_KEY           the contents of the private update key
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Backend - install, test, bundle
+        working-directory: backend
+        run: |
+          python -m pip install -r requirements.txt -r requirements-build.txt
+          python -m pip install .
+          python -m pytest -q
+          python build_backend.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "app/src-tauri -> target"
+
+      - name: Frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: app
+          tagName: ${{ github.ref_name }}
+          releaseName: "Arbor iCloud ${{ github.ref_name }}"
+          releaseBody: |
+            Download **Arbor iCloud_..._x64-setup.exe** below and run it. Installed copies update themselves.
+            Windows may warn that the publisher is unknown (the installer isn't code-signed yet): choose More info > Run anyway.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true

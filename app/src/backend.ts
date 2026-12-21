@@ -1,0 +1,153 @@
+// Typed calls to the Rust shell, which runs the Python backend. Shapes match arbor_backend/api.py.
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export type Status = {
+  ok: true;
+  version: string;
+  apple_id: string | null;
+  library: string;
+  adp_web_access: boolean;
+  has_session: boolean;
+  password_saved: boolean;
+  data_dir: string;
+  data_dir_free_bytes: number;
+  inventory_exists: boolean;
+};
+
+export type Session = { ok: true; trusted: boolean } | { ok: false; need: "login"; message: string };
+
+export type Scan = {
+  id: number;
+  library: string;
+  started_utc: string;
+  finished_utc: string | null;
+  status: "running" | "done" | "failed";
+  items_seen: number;
+  error: string | null;
+};
+
+export type Album = { id: string; path: string; items: number; bytes: number };
+
+export type InventoryData = {
+  ok: true;
+  last_scan: Scan;
+  has_complete_scan: boolean;
+  photos: number;
+  videos: number;
+  photo_bytes: number;
+  video_bytes: number;
+  total_bytes: number;
+  total_files: number;
+  archived_files: number;
+  archived_bytes: number;
+  archived_items: number;
+  failed_files: number;
+  parts: { kind: string; files: number; bytes: number }[];
+  years: { year: string; photos: number; videos: number; bytes: number }[];
+  albums: Album[];
+  icloud_counts: Record<string, number | null>;
+};
+export type Inventory = { ok: true; last_scan: null } | InventoryData;
+
+export type Volume = {
+  id: string;
+  label: string;
+  path: string;
+  online: boolean;
+  keep_free_bytes: number;
+  free_bytes: number | null;
+  room_bytes: number | null;
+  files: number;
+  bytes: number;
+  last_seen_utc: string | null;
+};
+
+export type Selection = {
+  media: "all" | "photo" | "video";
+  year_from: number | null;
+  year_to: number | null;
+  album_ids: string[] | null;
+  parts: string[];
+};
+
+export type Plan = {
+  ok: true;
+  items: number;
+  photos: number;
+  videos: number;
+  files: number;
+  bytes: number;
+  done_files: number;
+  done_bytes: number;
+  todo_files: number;
+  todo_bytes: number;
+  room_bytes: number;
+  drives_online: number;
+  drives_total: number;
+};
+
+export type JobKind = "scan" | "download" | "verify";
+
+// Every event carries `job`. Fields depend on the job; see api.py, download.py, verify.py.
+export type JobEvent = {
+  job: JobKind;
+  event: "start" | "progress" | "finished" | "error";
+  status?: "done" | "stopped" | "drive_full" | "failed";
+  message?: string | null;
+  need?: "login";
+  // scan
+  done?: number;
+  total?: number | null;
+  items?: number;
+  albums?: number;
+  // download / verify
+  files_done?: number;
+  files_total?: number;
+  files_failed?: number;
+  bytes_done?: number;
+  bytes_total?: number;
+  speed?: number | null;
+  current?: string;
+  volume?: string;
+  not_found?: number;
+  ok?: number;
+  missing?: number;
+  changed?: number;
+  offline?: number;
+  problems?: { path: string; result: string }[];
+};
+
+const q = <T,>(command: string, selection?: Selection) =>
+  invoke<T>("backend_query", { command, selection: selection ? JSON.stringify(selection) : null });
+
+export const api = {
+  status: () => q<Status>("status"),
+  session: () => q<Session>("session"),
+  inventory: () => q<Inventory>("inventory"),
+  volumes: () => q<{ ok: true; volumes: Volume[] }>("volumes").then((r) => r.volumes),
+  plan: (s: Selection) => q<Plan | { ok: false; message: string }>("plan", s),
+  addVolume: (path: string, keepFreeGb: number) =>
+    invoke<{ ok: boolean; message?: string; reconnected?: boolean }>("add_volume", { path, keepFreeGb }),
+  setKeepFree: (volumeId: string, keepFreeGb: number) =>
+    invoke<{ ok: boolean; message?: string }>("set_keep_free", { volumeId, keepFreeGb }),
+  startJob: (kind: JobKind, selection?: Selection) =>
+    invoke<void>("start_job", { kind, selection: selection ? JSON.stringify(selection) : null }),
+  stopJob: () => invoke<void>("stop_job"),
+  runningJob: () => invoke<JobKind | null>("running_job"),
+  openSignIn: (appleId: string, adp: boolean) => invoke<void>("open_sign_in", { appleId, adp }),
+  signOut: () => invoke<void>("sign_out"),
+  openDataFolder: () => invoke<void>("open_data_folder"),
+  openVolume: (volumeId: string) => invoke<void>("open_volume", { volumeId }),
+};
+
+export function onJob(handler: (e: JobEvent) => void, onExit: (job: JobKind, code: number | null) => void): Promise<UnlistenFn[]> {
+  return Promise.all([
+    listen<JobEvent>("job-event", (e) => handler(e.payload)),
+    listen<{ job: JobKind; code: number | null }>("job-exit", (e) => onExit(e.payload.job, e.payload.code)),
+  ]);
+}
+
+export function errorText(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+}

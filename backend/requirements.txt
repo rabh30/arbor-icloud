@@ -1,0 +1,5 @@
+# Arbor uses icloudpd as a library (its pyicloud_ipd module). On Windows, PyPI only ships icloudpd as
+# a compiled program with no importable code, so install the source of release v1.36.2,
+# pinned to that tag's exact commit.
+icloudpd @ git+https://github.com/icloud-photos-downloader/icloud_photos_downloader@7c6eb78437be996e15adb8716e23d187387dc518
+pytest==8.4.2

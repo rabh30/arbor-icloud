@@ -1,0 +1,2 @@
+# Only for building the bundled backend that ships inside the installer.
+pyinstaller==6.22.3
