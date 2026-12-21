@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { check, type Update } from "@tauri-apps/plugin-updater";
+import { useUpdates } from "./updates";
 import { api, errorText, onJob, type Inventory, type JobEvent, type JobKind, type Status, type Volume } from "./backend";
 import { Overview } from "./pages/Overview";
 import { Backup } from "./pages/Backup";
@@ -32,7 +32,7 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [session, setSession] = useState<SessionState>({ state: "unknown" });
   const [jobs, setJobs] = useState<Jobs>({ scan: idle, download: idle, verify: idle });
-  const [update, setUpdate] = useState<Update | null>(null);
+  const updates = useUpdates();
   const [signIn, setSignIn] = useState(false);
   const askedOnce = useRef(false);
   const sessionRef = useRef(session);
@@ -77,7 +77,6 @@ export default function App() {
       }
     });
     api.runningJob().then((k) => k && (k as string) !== "login" && setJobs((j) => ({ ...j, [k as JobKind]: { ...idle, running: true } })));
-    check().then(setUpdate).catch(() => undefined); // quiet on start; Settings shows errors
   }, [refresh, checkSession]);
 
   // Coming back to the window (e.g. from the sign-in window or after plugging in a drive): reload.
@@ -160,6 +159,7 @@ export default function App() {
             <Icon name="set" />
             <span>{SETTINGS.label}</span>
           </button>
+          <UpdatePill updates={updates} onOpen={() => setPage("settings")} />
         </nav>
         <div className="acct" title={status?.apple_id ?? "Not signed in"}>
           <span className={`dot ${session.state === "ok" ? "ok" : session.state === "need-login" ? "warn" : ""}`} />
@@ -174,9 +174,6 @@ export default function App() {
             <h1>{title}</h1>
           </div>
           <div className="top-right">
-            {update && (
-              <button className="chip update" onClick={() => setPage("settings")}>Update {update.version} available</button>
-            )}
             {active && (
               <div className="chip live">
                 <i className="blink" />
@@ -200,8 +197,8 @@ export default function App() {
             <Settings
               status={status}
               session={session}
-              update={update}
-              setUpdate={setUpdate}
+              updates={updates}
+              busyJob={active}
               onSignIn={() => setSignIn(true)}
               onSignedOut={async () => {
                 setSession({ state: "need-login" });
@@ -223,6 +220,24 @@ export default function App() {
         />
       )}
     </div>
+  );
+}
+
+/** Under Settings, on every page (like Arbor): a new version, its download, or what just changed. */
+function UpdatePill({ updates, onOpen }: { updates: ReturnType<typeof useUpdates>; onOpen: () => void }) {
+  const { stage, found, got, total, info } = updates;
+  let text: string | null = null;
+  if (stage === "available" && found) text = `Version ${found.version} is out`;
+  else if (stage === "downloading") text = total ? `Downloading · ${Math.floor((got / total) * 100)}%` : "Downloading…";
+  else if (stage === "ready" && found) text = `Update ready · ${found.version}`;
+  else if (stage === "installing") text = "Installing…";
+  else if (info?.just_updated) text = `Updated to ${info.just_updated}`;
+  if (!text) return null;
+  return (
+    <button className={`upill ${info?.just_updated && !found ? "done" : ""}`} onClick={onOpen} title={text}>
+      <i />
+      <span>{text}</span>
+    </button>
   );
 }
 

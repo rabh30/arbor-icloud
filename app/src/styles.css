@@ -335,3 +335,28 @@ select { background: var(--bg); color: var(--text); border: 1px solid var(--line
   .okmark svg { animation: none; stroke-dashoffset: 0; }
   .x, .x:hover { transition: none; transform: none; }
 }
+
+/* 0.2: updates the Arbor way (sidebar pill, Updates and about) */
+.upill { display: flex; align-items: center; gap: 8px; margin: 4px 2px 2px; padding: 7px 10px; border: 1px solid rgba(48,176,199,.35); background: rgba(48,176,199,.12); color: #bff0f7; border-radius: 99px; font-size: 12px; font-weight: 500; text-align: left; animation: fade .3s ease; }
+.upill:hover { background: rgba(48,176,199,.22); }
+.upill i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; animation: blink 1.4s infinite; }
+.upill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upill.done { border-color: rgba(60,207,142,.35); background: rgba(60,207,142,.1); color: #c4f3dc; }
+.upill.done i { background: var(--ok); animation: none; }
+.rail .upill { justify-content: center; padding: 8px; margin: 4px auto; }
+.rail .upill span { display: none; }
+.upd .kv { margin-bottom: 12px; }
+.upd-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.upd-found, .upd-new { border: 1px solid var(--line); background: var(--card2); border-radius: 12px; padding: 14px 16px; margin: 4px 0 12px; animation: fade .3s ease; }
+.upd-new { border-color: rgba(60,207,142,.35); }
+.upd-found .actions { margin-top: 12px; }
+.upd-found .note { margin-top: 12px; display: flex; align-items: center; gap: 8px; }
+.upd-bar { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.upd-auto { margin-top: 16px; }
+.upd-about { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 4px; }
+.notes { max-height: 220px; overflow: auto; font-size: 13px; color: #cfd8db; padding-right: 6px; }
+.notes h4 { margin: 10px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.notes p { margin: 0 0 6px; }
+.notes ul { margin: 0 0 6px; padding-left: 18px; }
+.notes li { margin: 3px 0; }
+@media (prefers-reduced-motion: reduce) { .upill, .upill i, .upd-found, .upd-new { animation: none; } }

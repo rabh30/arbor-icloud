@@ -48,18 +48,32 @@ export function Icon({ name }: { name: keyof typeof PATHS }) {
   );
 }
 
+/** The app icon ("Photo vault", dark version: the app's own look is dark). Source: src-tauri/icons/source. */
 export function Mark() {
   return (
-    <svg className="mark" viewBox="0 0 1024 1024" aria-hidden="true">
+    <svg className="mark" viewBox="0 0 256 256" aria-hidden="true">
       <defs>
-        <linearGradient id="mk" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#5fd3e4" />
-          <stop offset="1" stopColor="#1a8ea3" />
-        </linearGradient>
+        <linearGradient id="mk-tile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#25363f" /><stop offset="1" stopColor="#0a0f13" /></linearGradient>
+        <linearGradient id="mk-lid" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#6fdeec" /><stop offset="1" stopColor="#4cc9dc" /></linearGradient>
+        <linearGradient id="mk-box" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#34b7cd" /><stop offset="1" stopColor="#2398ad" /></linearGradient>
       </defs>
-      <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#mk)" />
-      <path d="M300 690h440a150 150 0 0 0 18-299 220 220 0 0 0-420-40 170 170 0 0 0-38 339z" fill="#fff" />
-      <path d="M512 430v220M420 560l92 92 92-92" fill="none" stroke="#0b4f5b" strokeWidth="56" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#mk-tile)" />
+      <rect x="9.5" y="9.5" width="237" height="237" rx="50.5" fill="none" stroke="#5fd6e6" strokeOpacity=".32" strokeWidth="3" />
+      <g transform="rotate(-10 109 81)">
+        <rect x="70" y="42" width="78" height="78" rx="7.8" fill="#fff" />
+        <rect x="77.02" y="49.02" width="63.96" height="63.96" rx="3.12" fill="#cfeef4" />
+        <path d="M77.02 112.98 L99.64 81 L115.24 99.72 L124.6 90.36 L140.98 112.98Z" fill="#30b0c7" />
+        <circle cx="126.16" cy="65.4" r="6.24" fill="#f0b443" />
+      </g>
+      <g transform="rotate(9 151 75)">
+        <rect x="112" y="36" width="78" height="78" rx="7.8" fill="#fff" />
+        <rect x="119.02" y="43.02" width="63.96" height="63.96" rx="3.12" fill="#dff3f7" />
+        <path d="M119.02 106.98 L141.64 75 L157.24 93.72 L166.6 84.36 L182.98 106.98Z" fill="#1f8fa3" />
+        <circle cx="168.16" cy="59.4" r="6.24" fill="#f0b443" />
+      </g>
+      <rect x="56" y="126" width="144" height="92" rx="14" fill="url(#mk-box)" />
+      <rect x="46" y="110" width="164" height="30" rx="11" fill="url(#mk-lid)" />
+      <rect x="106" y="158" width="44" height="12" rx="6" fill="#04222a" fillOpacity=".45" />
     </svg>
   );
 }

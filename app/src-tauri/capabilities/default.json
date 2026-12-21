@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window: core features, choosing a folder, checking for and installing updates, restarting after an update",
+  "description": "The main window: core features and choosing a folder. Updates go through the app's own commands, which check the signature and log every step.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "updater:default", "process:allow-restart"]
+  "permissions": ["core:default", "dialog:allow-open"]
 }

@@ -1,21 +1,20 @@
 import { useState } from "react";
-import { check, type Update } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
-import { api, errorText, type Status } from "../backend";
+import { api, errorText, type JobKind, type Status } from "../backend";
 import type { SessionState } from "../App";
+import type { Updates } from "../updates";
 import { bytes, when } from "../format";
 import { Icon } from "../icons";
 
 type Props = {
   status: Status | null;
   session: SessionState;
-  update: Update | null;
-  setUpdate: (u: Update | null) => void;
+  updates: Updates;
+  busyJob: JobKind | null;
   onSignedOut: () => Promise<void>;
   onSignIn: () => void;
 };
 
-export function Settings({ status, session, update, setUpdate, onSignedOut, onSignIn }: Props) {
+export function Settings({ status, session, updates, busyJob, onSignedOut, onSignIn }: Props) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,94 +68,144 @@ export function Settings({ status, session, update, setUpdate, onSignedOut, onSi
         {error && <div className="note bad">{error}</div>}
       </section>
 
-      <Updates version={status.version} update={update} setUpdate={setUpdate} />
+      <UpdatesCard updates={updates} busyJob={busyJob} />
 
       <section className="card">
         <h2>On this PC</h2>
         <div className="kv">
           <div className="kv-row"><span>App data</span><span className="mono">{status.data_dir}</span></div>
           <div className="kv-row"><span>Free space there</span><span className="num">{bytes(status.data_dir_free_bytes)}</span></div>
+          <div className="kv-row"><span>Logs</span><span className="mono">{status.data_dir}\logs</span></div>
         </div>
-        <p className="hint">Sign-in session, scan results, the archive record and logs. Only your Windows account can read this folder. Your photos are never stored here.</p>
+        <p className="hint">
+          Sign-in session, scan results, the archive record and logs. Only your Windows account can read this folder. Your
+          photos are never stored here. The logs say what Arbor iCloud did (app.log), every update step (updates.log) and
+          the backend's work (arbor.log). They never hold a password, a code or a sign-in cookie.
+        </p>
         <div className="actions">
           <button className="btn ghost" onClick={() => api.openDataFolder().catch((e) => setError(errorText(e)))}>
             <Icon name="ext" /> Open folder
           </button>
+          <button className="btn ghost" onClick={() => api.openLogsFolder().catch((e) => setError(errorText(e)))}>
+            <Icon name="ext" /> Open logs
+          </button>
         </div>
-      </section>
-
-      <section className="card">
-        <h2>About</h2>
-        <p className="hint">
-          Arbor iCloud is an independent open-source project. It is not made by Apple and is not affiliated with or
-          endorsed by Apple. iCloud is a trademark of Apple Inc. Your photos go only between Apple and your own drives.
-          It uses icloudpd (MIT licence) to talk to iCloud.
-        </p>
       </section>
     </div>
   );
 }
 
-function Updates({ version, update, setUpdate }: { version: string; update: Update | null; setUpdate: (u: Update | null) => void }) {
-  const [state, setState] = useState<"idle" | "checking" | "none" | "downloading" | "error">("idle");
-  const [message, setMessage] = useState<string | null>(null);
-  const [got, setGot] = useState(0);
-  const [total, setTotal] = useState(0);
+const MB = 1024 * 1024;
 
-  const checkNow = async () => {
-    setState("checking");
-    setMessage(null);
-    try {
-      const u = await check();
-      setUpdate(u);
-      setState(u ? "idle" : "none");
-    } catch (e) {
-      setState("error");
-      setMessage(errorText(e));
-    }
-  };
-
-  const install = async () => {
-    if (!update) return;
-    setState("downloading");
-    try {
-      await update.downloadAndInstall((ev) => {
-        if (ev.event === "Started") setTotal(ev.data.contentLength ?? 0);
-        if (ev.event === "Progress") setGot((g) => g + ev.data.chunkLength);
-      });
-      await relaunch();
-    } catch (e) {
-      setState("error");
-      setMessage(errorText(e));
-    }
-  };
+function UpdatesCard({ updates, busyJob }: { updates: Updates; busyJob: JobKind | null }) {
+  const { info, stage, found, got, total, error } = updates;
+  const pct = total ? Math.min(100, Math.floor((got / total) * 100)) : null;
+  const jobWord = busyJob ? { scan: "scan", download: "backup", verify: "check" }[busyJob] : null;
 
   return (
-    <section className="card">
-      <h2>Updates</h2>
-      <div className="kv">
-        <div className="kv-row"><span>This version</span><span className="num">{version}</span></div>
-      </div>
-      {update ? (
-        <>
-          <div className="note ok">Version {update.version} is available.{update.body ? ` ${update.body}` : ""}</div>
-          <div className="actions" style={{ marginTop: 10 }}>
-            <button className="btn" disabled={state === "downloading"} onClick={install}>
-              {state === "downloading" ? `Downloading… ${total ? Math.round((got / total) * 100) + "%" : ""}` : "Install and restart"}
-            </button>
+    <section className="card upd">
+      <h2>Updates and about</h2>
+
+      {info?.just_updated && (
+        <div className="upd-new">
+          <div className="upd-head">
+            <b>Updated to {info.just_updated}</b>
+            <button className="btn link sm0" onClick={updates.dismissUpdated}>Dismiss</button>
           </div>
-          <p className="hint">Stop any running backup first; it continues where it stopped after the restart.</p>
-        </>
-      ) : (
-        <div className="actions" style={{ marginTop: 10 }}>
-          <button className="btn ghost" disabled={state === "checking"} onClick={checkNow}>
-            {state === "checking" ? "Checking…" : "Check for updates"}
-          </button>
-          {state === "none" && <span className="hint ok-text">You have the latest version.</span>}
+          {info.just_updated_notes && <Notes text={info.just_updated_notes} />}
         </div>
       )}
-      {state === "error" && <div className="note bad">Couldn't check for updates: {message}</div>}
-      <p className="hint">Updates come from the project's GitHub releases and are only installed if they carry the project's signature.</p>
+
+      <div className="kv">
+        <div className="kv-row"><span>This version</span><span className="num">{info?.version ?? "…"}</span></div>
+        <div className="kv-row"><span>Last checked</span><span>{info?.last_check_utc ? when(info.last_check_utc) : "Not yet"}</span></div>
+      </div>
+
+      {found && ["available", "downloading", "ready", "installing"].includes(stage) && (
+        <div className="upd-found">
+          <div className="upd-head">
+            <b>Version {found.version} is out</b>
+            {found.date && <span className="hint">{found.date}</span>}
+          </div>
+          {found.notes && <Notes text={found.notes} />}
+
+          {stage === "available" && (
+            <div className="actions">
+              <button className="btn" onClick={updates.download}><Icon name="dl" /> Get the update</button>
+            </div>
+          )}
+          {stage === "downloading" && (
+            <div className="upd-bar">
+              <div className="bar">{pct == null ? <i className="indet" /> : <i style={{ width: `${pct}%` }} />}</div>
+              <span className="hint num">{total ? `${(got / MB).toFixed(1)} of ${(total / MB).toFixed(1)} MB` : "Starting…"}</span>
+            </div>
+          )}
+          {(stage === "ready" || stage === "installing") && (
+            <>
+              <div className="note ok"><Icon name="shield" /> Downloaded and checked: it carries the project's signature.</div>
+              <div className="actions">
+                <button className="btn" disabled={stage === "installing"} onClick={updates.install}>
+                  {stage === "installing" ? (jobWord ? `Stopping the ${jobWord}…` : "Restarting…") : "Install and restart"}
+                </button>
+              </div>
+              <p className="hint">
+                Arbor iCloud closes, updates in a few seconds and opens again.
+                {jobWord ? ` The running ${jobWord} stops cleanly first and picks up where it left off.` : ""}
+              </p>
+            </>
+          )}
+        </div>
+      )}
+
+      {!["available", "downloading", "ready", "installing"].includes(stage) && (
+        <div className="actions">
+          <button className="btn ghost" disabled={stage === "checking"} onClick={updates.check}>
+            {stage === "checking" ? "Checking…" : "Check now"}
+          </button>
+          {stage === "latest" && <span className="hint ok-text">You have the latest version.</span>}
+        </div>
+      )}
+      {error && <div className="note bad">{error}</div>}
+
+      <label className="chk upd-auto">
+        <input type="checkbox" checked={info?.auto_check ?? true} onChange={(e) => updates.setAuto(e.target.checked)} />
+        <span>Check for new versions when Arbor iCloud opens, and every few hours</span>
+      </label>
+      <p className="hint">
+        Updates come only from the project's GitHub releases, and only install if they carry the project's signature. A
+        check sends nothing about you or your photos.
+      </p>
+
+      <div className="upd-about">
+        <p className="hint">
+          Arbor iCloud is an independent open-source project. It is not made by Apple and is not affiliated with or
+          endorsed by Apple. iCloud is a trademark of Apple Inc. Your photos go only between Apple and your own drives.
+          It uses icloudpd (MIT licence) to talk to iCloud.
+        </p>
+      </div>
     </section>
+  );
+}
+
+/** Release notes (simple Markdown: ### headings, - bullets, **bold**) as plain, safe text. */
+function Notes({ text }: { text: string }) {
+  const blocks: { h?: string; items: string[]; p: string[] }[] = [{ items: [], p: [] }];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/\*\*|`/g, "").trim();
+    if (!line) continue;
+    if (/^#{1,6}\s/.test(line)) blocks.push({ h: line.replace(/^#+\s*/, ""), items: [], p: [] });
+    else if (/^[-*]\s/.test(line)) blocks[blocks.length - 1].items.push(line.slice(2));
+    else blocks[blocks.length - 1].p.push(line);
+  }
+  return (
+    <div className="notes">
+      {blocks.map((b, i) => (
+        <div key={i}>
+          {b.h && <h4>{b.h}</h4>}
+          {b.p.map((p, j) => <p key={j}>{p}</p>)}
+          {b.items.length > 0 && <ul>{b.items.map((it, j) => <li key={j}>{it}</li>)}</ul>}
+        </div>
+      ))}
+    </div>
   );
 }

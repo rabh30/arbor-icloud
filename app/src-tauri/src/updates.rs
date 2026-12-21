@@ -1,0 +1,274 @@
+//! Updates done the Arbor way, all inside the app: check the project's GitHub releases, download
+//! the new installer with progress (its signature is checked against the key built into this
+//! app), then "Install and restart": a running job is stopped cleanly first (it picks up where it
+//! left off), the installer runs on its own with a small progress bar, and the app opens again.
+//! No browser, no Downloads folder, no setup file to find. Every step goes to logs\updates.log.
+
+use crate::applog;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_updater::{Update, UpdaterExt};
+
+#[derive(Default)]
+pub struct Updates {
+    found: Mutex<Option<Update>>,
+    /// The downloaded, signature-checked installer and its version.
+    ready: Mutex<Option<(String, Vec<u8>)>>,
+    downloading: Mutex<bool>,
+    /// Set at start when the app was just updated: (version, what's new).
+    just_updated: Mutex<Option<(String, Option<String>)>>,
+}
+
+/// updates.json in the data folder: the user's choice and what happened last.
+#[derive(Serialize, Deserialize, Default)]
+struct Saved {
+    auto_check: Option<bool>,
+    last_check_utc: Option<String>,
+    installing: Option<String>,
+    installing_notes: Option<String>,
+}
+
+fn saved_path() -> Option<PathBuf> {
+    applog::data_dir().map(|d| d.join("updates.json"))
+}
+
+fn load() -> Saved {
+    saved_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save(s: &Saved) {
+    if let Some(p) = saved_path() {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(s) {
+            let _ = std::fs::write(p, text);
+        }
+    }
+}
+
+#[derive(Serialize, Clone)]
+pub struct Found {
+    version: String,
+    notes: Option<String>,
+    date: Option<String>,
+    /// Already downloaded and checked: ready to install.
+    ready: bool,
+}
+
+#[derive(Serialize)]
+pub struct Info {
+    version: String,
+    auto_check: bool,
+    last_check_utc: Option<String>,
+    just_updated: Option<String>,
+    just_updated_notes: Option<String>,
+    available: Option<Found>,
+}
+
+/// At start: note the version, and whether an update installed since the last run.
+pub fn on_start(app: &AppHandle) {
+    let current = app.package_info().version.to_string();
+    applog::write("app", &format!("Arbor iCloud {current} started"));
+    let mut saved = load();
+    if let Some(target) = saved.installing.take() {
+        if target == current {
+            applog::write("updates", &format!("Updated to {current}"));
+            if let Ok(mut j) = app.state::<Updates>().just_updated.lock() {
+                *j = Some((current.clone(), saved.installing_notes.take()));
+            }
+        } else {
+            applog::write("updates", &format!("The update to {target} didn't finish; still on {current}"));
+        }
+        saved.installing_notes = None;
+        save(&saved);
+    }
+}
+
+fn found(u: &Update, ready: bool) -> Found {
+    Found {
+        version: u.version.clone(),
+        notes: u.body.clone().filter(|b| !b.trim().is_empty()),
+        date: u.date.map(|d| d.date().to_string()),
+        ready,
+    }
+}
+
+fn is_ready(state: &Updates, version: &str) -> bool {
+    state.ready.lock().is_ok_and(|r| r.as_ref().is_some_and(|(v, _)| v == version))
+}
+
+fn updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
+    #[allow(unused_mut)]
+    let mut builder = app.updater_builder().timeout(Duration::from_secs(60));
+    // Testing only, in debug builds: point the check at a local test server. Release builds
+    // always use the GitHub address built into the app, and the signature is checked either way.
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("ARBOR_UPDATE_ENDPOINT") {
+        let url = url.parse().map_err(|e| format!("{e}"))?;
+        builder = builder.endpoints(vec![url]).map_err(|e| e.to_string())?;
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// Plain words for what went wrong; the full error goes to updates.log.
+fn friendly(e: &str) -> String {
+    let l = e.to_ascii_lowercase();
+    if l.contains("signature") {
+        "The download didn't pass the signature check, so it won't be installed. Try again later.".into()
+    } else if l.contains("dns") || l.contains("connect") || l.contains("timed out") || l.contains("network") || l.contains("request") {
+        "Couldn't reach GitHub. Check the internet connection and try again.".into()
+    } else {
+        format!("Something went wrong ({e}). Try again.")
+    }
+}
+
+#[tauri::command]
+pub fn update_info(app: AppHandle, state: State<'_, Updates>) -> Info {
+    let saved = load();
+    let (just_updated, just_updated_notes) = state.just_updated.lock().ok().and_then(|j| j.clone()).unzip();
+    let available = state.found.lock().ok().and_then(|f| f.as_ref().map(|u| found(u, is_ready(&state, &u.version))));
+    Info {
+        version: app.package_info().version.to_string(),
+        auto_check: saved.auto_check.unwrap_or(true),
+        last_check_utc: saved.last_check_utc,
+        just_updated,
+        just_updated_notes: just_updated_notes.flatten(),
+        available,
+    }
+}
+
+#[tauri::command]
+pub fn set_auto_check(on: bool) {
+    let mut saved = load();
+    saved.auto_check = Some(on);
+    save(&saved);
+    applog::write("updates", if on { "Automatic checks turned on" } else { "Automatic checks turned off" });
+}
+
+#[tauri::command]
+pub fn dismiss_updated(state: State<'_, Updates>) {
+    if let Ok(mut j) = state.just_updated.lock() {
+        *j = None;
+    }
+}
+
+/// Asks GitHub whether there's a newer version. `quiet`: an automatic check (logged the same).
+#[tauri::command]
+pub async fn check_update(app: AppHandle, state: State<'_, Updates>, quiet: Option<bool>) -> Result<Option<Found>, String> {
+    let current = app.package_info().version.to_string();
+    let how = if quiet.unwrap_or(false) { "Automatic check" } else { "Check" };
+    let result = updater(&app)?.check().await;
+    let mut saved = load();
+    saved.last_check_utc = Some(applog::utc('T'));
+    save(&saved);
+    match result {
+        Ok(Some(u)) => {
+            applog::write("updates", &format!("{how}: {} is available (this is {current})", u.version));
+            let f = found(&u, is_ready(&state, &u.version));
+            *state.found.lock().map_err(|e| e.to_string())? = Some(u);
+            Ok(Some(f))
+        }
+        Ok(None) => {
+            applog::write("updates", &format!("{how}: {current} is the latest version"));
+            *state.found.lock().map_err(|e| e.to_string())? = None;
+            Ok(None)
+        }
+        Err(e) => {
+            applog::write("updates", &format!("{how} failed: {e}"));
+            Err(friendly(&e.to_string()))
+        }
+    }
+}
+
+/// Downloads the update found by the last check, with "update-event" progress. The signature is
+/// checked before it counts as ready.
+#[tauri::command]
+pub async fn download_update(app: AppHandle, state: State<'_, Updates>) -> Result<(), String> {
+    let u = state.found.lock().map_err(|e| e.to_string())?.clone().ok_or("Check for updates first.")?;
+    if is_ready(&state, &u.version) {
+        let _ = app.emit("update-event", json!({ "stage": "ready", "version": u.version }));
+        return Ok(());
+    }
+    {
+        let mut busy = state.downloading.lock().map_err(|e| e.to_string())?;
+        if *busy {
+            return Err("The update is already downloading.".into());
+        }
+        *busy = true;
+    }
+    applog::write("updates", &format!("Downloading {} from {}", u.version, u.download_url));
+    let mut got: u64 = 0;
+    let mut last = Instant::now() - Duration::from_secs(1);
+    let emitter = app.clone();
+    let result = u
+        .download(
+            |chunk, total| {
+                got += chunk as u64;
+                if last.elapsed() >= Duration::from_millis(200) || total == Some(got) {
+                    last = Instant::now();
+                    let _ = emitter.emit("update-event", json!({ "stage": "downloading", "got": got, "total": total }));
+                }
+            },
+            || {},
+        )
+        .await;
+    if let Ok(mut busy) = state.downloading.lock() {
+        *busy = false;
+    }
+    match result {
+        Ok(bytes) => {
+            applog::write("updates", &format!("Downloaded {} ({} bytes); its signature checks out", u.version, bytes.len()));
+            *state.ready.lock().map_err(|e| e.to_string())? = Some((u.version.clone(), bytes));
+            let _ = app.emit("update-event", json!({ "stage": "ready", "version": u.version }));
+            Ok(())
+        }
+        Err(e) => {
+            applog::write("updates", &format!("Download of {} failed: {e}", u.version));
+            Err(friendly(&e.to_string()))
+        }
+    }
+}
+
+/// Stops a running job cleanly, then runs the downloaded installer. The app closes; the
+/// installer shows a small progress bar and opens Arbor iCloud again when it's done.
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<Updates>();
+    let u = state.found.lock().map_err(|e| e.to_string())?.clone().ok_or("Check for updates first.")?;
+    let bytes = match state.ready.lock().map_err(|e| e.to_string())?.as_ref() {
+        Some((v, b)) if *v == u.version => b.clone(),
+        _ => return Err("Download the update first.".into()),
+    };
+    let stopper = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::stop_for_update(&stopper))
+        .await
+        .map_err(|e| e.to_string())??;
+    crate::close_apple_window(&app);
+
+    let mut saved = load();
+    saved.installing = Some(u.version.clone());
+    saved.installing_notes = u.body.clone();
+    save(&saved);
+    applog::write("updates", &format!("Installing {}: Arbor iCloud closes, the installer runs, and it opens again", u.version));
+
+    let result = tauri::async_runtime::spawn_blocking(move || u.install(bytes)).await.map_err(|e| e.to_string())?;
+    // On Windows a successful install ends this process, so reaching here means it failed.
+    let mut saved = load();
+    saved.installing = None;
+    saved.installing_notes = None;
+    save(&saved);
+    let message = match result {
+        Ok(()) => "The installer didn't start.".to_string(),
+        Err(e) => e.to_string(),
+    };
+    applog::write("updates", &format!("Install failed: {message}"));
+    Err(format!("Couldn't start the update ({message}). Try again."))
+}

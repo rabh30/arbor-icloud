@@ -146,8 +146,30 @@ export const api = {
   closePasskeySignIn: () => invoke<void>("close_passkey_sign_in"),
   signOut: () => invoke<void>("sign_out"),
   openDataFolder: () => invoke<void>("open_data_folder"),
+  openLogsFolder: () => invoke<void>("open_logs_folder"),
   openVolume: (volumeId: string) => invoke<void>("open_volume", { volumeId }),
+  updateInfo: () => invoke<UpdateInfo>("update_info"),
+  checkUpdate: (quiet = false) => invoke<UpdateFound | null>("check_update", { quiet }),
+  downloadUpdate: () => invoke<void>("download_update"),
+  installUpdate: () => invoke<void>("install_update"),
+  setAutoCheck: (on: boolean) => invoke<void>("set_auto_check", { on }),
+  dismissUpdated: () => invoke<void>("dismiss_updated"),
 };
+
+export type UpdateFound = { version: string; notes: string | null; date: string | null; ready: boolean };
+export type UpdateInfo = {
+  version: string;
+  auto_check: boolean;
+  last_check_utc: string | null;
+  just_updated: string | null;
+  just_updated_notes: string | null;
+  available: UpdateFound | null;
+};
+export type UpdateEvent = { stage: "downloading"; got: number; total: number | null } | { stage: "ready"; version: string };
+
+export function onUpdate(handler: (e: UpdateEvent) => void): Promise<UnlistenFn> {
+  return listen<UpdateEvent>("update-event", (e) => handler(e.payload));
+}
 
 export function onJob(handler: (e: JobEvent) => void, onExit: (job: JobKind, code: number | null) => void): Promise<UnlistenFn[]> {
   return Promise.all([

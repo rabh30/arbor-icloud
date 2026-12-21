@@ -2,6 +2,9 @@
 //! or `python -m arbor_backend` from the dev venv) and passes its JSON to the window. The window
 //! can only call the commands below; it can't run anything else.
 
+mod applog;
+mod updates;
+
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -180,9 +183,12 @@ fn spawn_job(app: AppHandle, state: &State<'_, Job>, kind: String, args: Vec<Str
         writeln!(stdin, "{line}").and_then(|_| stdin.flush()).map_err(|e| e.to_string())?;
     }
     *slot = Some((kind.clone(), stdin));
+    let name = job_name(&kind);
+    applog::write("app", &format!("{name} started"));
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Ok(mut event) = serde_json::from_str::<Value>(&line) {
+                log_job_event(name, &kind, &event);
                 if let Some(obj) = event.as_object_mut() {
                     obj.insert("job".into(), Value::String(kind.clone()));
                 }
@@ -190,6 +196,7 @@ fn spawn_job(app: AppHandle, state: &State<'_, Job>, kind: String, args: Vec<Str
             }
         }
         let code = child.wait().ok().and_then(|s| s.code());
+        applog::write("app", &format!("{name} ended (exit code {})", code.map_or("none".into(), |c| c.to_string())));
         if let Ok(mut slot) = app.state::<Job>().running.lock() {
             slot.take();
         }
@@ -198,14 +205,68 @@ fn spawn_job(app: AppHandle, state: &State<'_, Job>, kind: String, args: Vec<Str
     Ok(())
 }
 
+fn job_name(kind: &str) -> &'static str {
+    match kind {
+        "scan" => "Scan",
+        "download" => "Backup",
+        "verify" => "Check",
+        "login" => "Sign-in (password)",
+        _ => "Job",
+    }
+}
+
+/// Writes how a job ended to app.log. Sign-in lines carry the outcome only, never what was typed.
+fn log_job_event(name: &str, kind: &str, event: &Value) {
+    let what = event["event"].as_str().unwrap_or("");
+    match (kind, what) {
+        ("login", "need") => applog::write("app", &format!("{name}: Apple asked for {}", event["what"].as_str().unwrap_or("more"))),
+        ("login", "finished") => applog::write("app", &format!("{name}: {}", event["status"].as_str().unwrap_or("finished"))),
+        (_, "finished") => applog::write("app", &format!("{name} finished: {event}")),
+        (_, "error") => applog::write("app", &format!("{name} error: {}", event["message"].as_str().unwrap_or("no details"))),
+        _ => {}
+    }
+}
+
 #[tauri::command]
 fn stop_job(state: State<'_, Job>) -> Result<(), String> {
     let mut slot = state.running.lock().map_err(|e| e.to_string())?;
-    if let Some((_, stdin)) = slot.as_mut() {
+    if let Some((kind, stdin)) = slot.as_mut() {
+        applog::write("app", &format!("{} stop asked", job_name(kind)));
         stdin.write_all(b"stop\n").map_err(|e| e.to_string())?;
         stdin.flush().map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Before an update: stops a running scan, backup or check cleanly and waits for it to end (it
+/// picks up where it left off next time). A sign-in in progress has to be finished or closed.
+pub(crate) fn stop_for_update(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<Job>();
+    {
+        let mut slot = state.running.lock().map_err(|e| e.to_string())?;
+        match slot.as_mut() {
+            None => return Ok(()),
+            Some((kind, _)) if kind == "login" => return Err("Finish or close the sign-in first.".into()),
+            Some((kind, stdin)) => {
+                applog::write("updates", &format!("Stopping the running {} before updating", job_name(kind).to_lowercase()));
+                let _ = stdin.write_all(b"stop\n").and_then(|_| stdin.flush());
+            }
+        }
+    }
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(90) {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if state.running.lock().map(|s| s.is_none()).unwrap_or(false) {
+            return Ok(());
+        }
+    }
+    Err("The running job is still stopping. Try again in a moment.".into())
+}
+
+pub(crate) fn close_apple_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(APPLE_SIGNIN) {
+        let _ = w.close();
+    }
 }
 
 #[tauri::command]
@@ -246,7 +307,7 @@ async fn open_passkey_sign_in(app: AppHandle, apple_id: String, adp: bool) -> Re
         builder = builder.parent(&main).map_err(|e| e.to_string())?;
     }
     let window = builder.build().map_err(|e| format!("Could not open Apple's sign-in page: {e}"))?;
-    let _ = app.emit("signin-event", serde_json::json!({ "stage": "waiting" }));
+    signin_event(&app, serde_json::json!({ "stage": "waiting" }));
 
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
@@ -254,12 +315,12 @@ async fn open_passkey_sign_in(app: AppHandle, apple_id: String, adp: bool) -> Re
         loop {
             std::thread::sleep(std::time::Duration::from_millis(1500));
             let Some(w) = app.get_webview_window(APPLE_SIGNIN) else {
-                let _ = app.emit("signin-event", serde_json::json!({ "stage": "cancelled" }));
+                signin_event(&app, serde_json::json!({ "stage": "cancelled" }));
                 return;
             };
             if started.elapsed() > std::time::Duration::from_secs(15 * 60) {
                 let _ = w.close();
-                let _ = app.emit("signin-event", serde_json::json!({ "stage": "error", "message": "The sign-in took too long. Try again." }));
+                signin_event(&app, serde_json::json!({ "stage": "error", "message": "The sign-in took too long. Try again." }));
                 return;
             }
             let Ok(cookies) = w.cookies() else { continue };
@@ -274,7 +335,7 @@ async fn open_passkey_sign_in(app: AppHandle, apple_id: String, adp: bool) -> Re
             // a password, Apple may still ask "Trust this browser?": give that a moment, since a
             // trusted sign-in lasts longer.
             if seen_at.is_none() {
-                let _ = app.emit("signin-event", serde_json::json!({ "stage": "checking" }));
+                signin_event(&app, serde_json::json!({ "stage": "checking" }));
             }
             let first = *seen_at.get_or_insert_with(std::time::Instant::now);
             let trusted = cookies.iter().any(|c| c.name() == "X-APPLE-WEBAUTH-HSA-TRUST" && !c.value().is_empty());
@@ -295,7 +356,7 @@ async fn open_passkey_sign_in(app: AppHandle, apple_id: String, adp: bool) -> Re
                 })
                 .collect();
             let _ = w.close();
-            let _ = app.emit("signin-event", serde_json::json!({ "stage": "checking" }));
+            signin_event(&app, serde_json::json!({ "stage": "checking" }));
             let request = serde_json::json!({ "apple_id": id, "adp": adp, "cookies": list });
             let result = run_with_input(&app, &["api", "import-web-session"], &request.to_string());
             let event = match result {
@@ -303,12 +364,23 @@ async fn open_passkey_sign_in(app: AppHandle, apple_id: String, adp: bool) -> Re
                 Ok(v) => serde_json::json!({ "stage": "error", "message": v["message"] }),
                 Err(e) => serde_json::json!({ "stage": "error", "message": e }),
             };
-            let _ = app.emit("signin-event", event);
+            signin_event(&app, event);
             return;
         }
     });
     let _ = window.set_focus();
     Ok(())
+}
+
+/// Passes a passkey sign-in stage to the window and notes it in app.log (stage and message only).
+fn signin_event(app: &AppHandle, event: Value) {
+    let stage = event["stage"].as_str().unwrap_or("");
+    let line = match event["message"].as_str() {
+        Some(m) => format!("Sign-in (Apple's page): {stage}: {m}"),
+        None => format!("Sign-in (Apple's page): {stage}"),
+    };
+    applog::write("app", &line);
+    let _ = app.emit("signin-event", event);
 }
 
 /// Closes Apple's sign-in window, if open (the sign-in is then cancelled).
@@ -339,6 +411,7 @@ fn run_with_input(app: &AppHandle, args: &[&str], input: &str) -> Result<Value, 
 async fn sign_out(app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         let out = command(&app, &["logout"], true)?.stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+        applog::write("app", if out.status.success() { "Signed out" } else { "Signing out did not finish" });
         if out.status.success() { Ok(()) } else { Err("Signing out did not finish".into()) }
     })
     .await
@@ -346,10 +419,7 @@ async fn sign_out(app: AppHandle) -> Result<(), String> {
 }
 
 fn data_dir() -> Result<PathBuf, String> {
-    match std::env::var("ARBOR_DATA_DIR") {
-        Ok(d) => Ok(PathBuf::from(d)),
-        Err(_) => Ok(PathBuf::from(std::env::var("LOCALAPPDATA").map_err(|e| e.to_string())?).join("Arbor iCloud")),
-    }
+    applog::data_dir().ok_or_else(|| "Can't find the app data folder".into())
 }
 
 fn explore(dir: PathBuf) -> Result<(), String> {
@@ -366,6 +436,23 @@ fn open_data_folder() -> Result<(), String> {
     explore(data_dir()?)
 }
 
+/// Opens the logs folder (app.log, updates.log, the backend's arbor.log, crash.log).
+#[tauri::command]
+fn open_logs_folder() -> Result<(), String> {
+    let dir = applog::logs_dir().ok_or("Can't find the logs folder")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    explore(dir)
+}
+
+/// The window and taskbar icon follow Windows' light or dark mode.
+fn icon_for(theme: tauri::Theme) -> Option<tauri::image::Image<'static>> {
+    let bytes: &'static [u8] = match theme {
+        tauri::Theme::Light => include_bytes!("../icons/window-light.png"),
+        _ => include_bytes!("../icons/window-dark.png"),
+    };
+    tauri::image::Image::from_bytes(bytes).ok()
+}
+
 /// Opens one archive drive's folder in File Explorer (only folders Arbor knows as archive drives).
 #[tauri::command]
 async fn open_volume(app: AppHandle, volume_id: String) -> Result<(), String> {
@@ -379,15 +466,32 @@ async fn open_volume(app: AppHandle, volume_id: String) -> Result<(), String> {
 }
 
 pub fn run() {
+    applog::catch_panics();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .manage(Job::default())
+        .manage(updates::Updates::default())
         .setup(|app| {
             let backend = find_backend(app.handle());
+            if let Err(e) = &backend {
+                applog::write("app", &format!("Backend not found: {e}"));
+            }
             app.manage(backend);
+            updates::on_start(app.handle());
+            if let Some(w) = app.get_webview_window("main") {
+                if let Some(icon) = w.theme().ok().and_then(icon_for) {
+                    let _ = w.set_icon(icon);
+                }
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::ThemeChanged(theme) = event {
+                if let Some(icon) = icon_for(*theme) {
+                    let _ = window.set_icon(icon);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             backend_query,
@@ -402,7 +506,14 @@ pub fn run() {
             close_passkey_sign_in,
             sign_out,
             open_data_folder,
-            open_volume
+            open_logs_folder,
+            open_volume,
+            updates::update_info,
+            updates::check_update,
+            updates::download_update,
+            updates::install_update,
+            updates::set_auto_check,
+            updates::dismiss_updated
         ])
         .run(tauri::generate_context!())
         .expect("error while running Arbor iCloud");

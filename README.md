@@ -4,7 +4,13 @@ A Windows app that keeps a complete, verified archive of an iCloud Photos librar
 drives. It is an independent project, not made by Apple and not affiliated with or endorsed by Apple.
 
 **Download:** the latest `Arbor iCloud_x.y.z_x64-setup.exe` from
-[Releases](https://github.com/rabh30/arbor-icloud/releases). Installed copies update themselves.
+[Releases](https://github.com/rabh30/arbor-icloud/releases). If Windows says "Windows protected
+your PC", choose **More info → Run anyway**. No admin needed.
+
+**Updates happen inside the app** (from 0.2.0): Settings → Updates and about → Check now (or the
+pill under Settings when a new version is out) → Get the update → Install and restart. Arbor iCloud
+downloads the new version itself, checks its signature, stops a running backup cleanly (it picks
+up where it left off), installs, and opens again. You can turn automatic checks off there.
 
 ## What it does
 
@@ -30,8 +36,10 @@ drives. It is an independent project, not made by Apple and not affiliated with 
 - Nothing in iCloud is ever changed or deleted.
 
 Your data stays on your PC: `%LOCALAPPDATA%\Arbor iCloud\` holds the sign-in session, the
-inventory (`arbor.db`, SQLite) and logs. A password is only stored if you ask, and then only in
-Windows Credential Manager. Nothing is sent anywhere except to Apple.
+inventory (`arbor.db`, SQLite) and `logs\`: `app.log` (starts, jobs, sign-in outcomes),
+`updates.log` (every update step), `arbor.log` (the backend) and `crash.log`. Logs never hold a
+password, a code or a sign-in cookie. A password is only stored if you ask, and then only in
+Windows Credential Manager. Nothing is sent anywhere except to Apple, and update checks to GitHub.
 
 ## How it's built
 
