@@ -1,6 +1,6 @@
 [package]
 name = "arbor-icloud"
-version = "0.2.1"
+version = "0.2.2"
 description = "Arbor iCloud: a local, verified archive of an iCloud Photos library"
 edition = "2021"
 publish = false

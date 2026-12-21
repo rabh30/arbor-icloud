@@ -77,6 +77,12 @@ pub struct Info {
 pub fn on_start(app: &AppHandle) {
     let current = app.package_info().version.to_string();
     applog::write("app", &format!("Arbor iCloud {current} started"));
+    // The installer moves the old program file aside (antivirus may hold it); tidy it up.
+    if let Ok(exe) = std::env::current_exe() {
+        let mut old = exe.into_os_string();
+        old.push(".old");
+        let _ = std::fs::remove_file(old);
+    }
     let mut saved = load();
     if let Some(target) = saved.installing.take() {
         if target == current {

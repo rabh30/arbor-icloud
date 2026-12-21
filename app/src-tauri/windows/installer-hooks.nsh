@@ -2,20 +2,17 @@
 ;
 ; Why: before installing, Tauri's installer asks Windows' Restart Manager which programs have
 ; "Arbor iCloud.exe" open, and gives up ("Insufficient permissions to close Arbor iCloud") if any
-; of them can't be closed. Antivirus does exactly that: McAfee's firewall service opens the app's
-; file while the app is online (as it is right after downloading an update) and keeps it for a few
-; seconds after the app closes. Windows won't let an installer close a protected service, so the
-; update stopped. (Arbor's own installer logs the same McAfee hold and carries on.)
+; of them can't be closed. Antivirus and Windows services do exactly that: McAfee's firewall
+; service and Windows' InventorySvc open the app's file while it's online and can keep it open for
+; well over a minute after it closes. Windows won't let an installer close a protected service.
+; Waiting for them (0.2.1) wasn't reliable.
 ;
-; What: just before that check, close Arbor iCloud itself if it's still open (this user's copy
-; only), then wait up to 60 seconds for other programs to let go of the file. Then Tauri's normal
-; check runs, and finds nothing in the way.
+; What: close this user's Arbor iCloud and its backend, then move the old program file aside
+; (Windows allows renaming a file those services have open). Nothing then holds the path Tauri
+; checks, so the install carries on. The old file is deleted right away when possible, otherwise
+; after the install or the next time the app starts.
 
-!define /ifndef ARBOR_ERROR_MORE_DATA 234
-
-!macro ArborLetGoOfAppFile
-  !define ArborID ${__LINE__}
-
+!macro ArborCloseApp
   nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
   Pop $0
   ${If} $0 = 0
@@ -24,38 +21,49 @@
     Pop $0
     Sleep 1000
   ${EndIf}
+  nsis_tauri_utils::FindProcessCurrentUser "arbor-backend.exe"
+  Pop $0
+  ${If} $0 = 0
+    nsis_tauri_utils::KillProcessCurrentUser "arbor-backend.exe"
+    Pop $0
+    Sleep 500
+  ${EndIf}
+!macroend
 
+!macro ArborMoveOldAppAside
+  !define ArborID ${__LINE__}
+  IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 arbor_done_${ArborID}
+  Delete "$INSTDIR\${MAINBINARYNAME}.exe.old"
   StrCpy $9 0
-  arbor_check_${ArborID}:
-    StrCpy $8 0 ; 1 when some program still has the file open
-    System::Call 'RSTRTMGR::RmStartSession(*i .r6, i 0, w .r7) i .r0'
-    ${If} $0 = 0
-      System::Call 'RSTRTMGR::RmRegisterResources(i r6, i 1, *w "$INSTDIR\${MAINBINARYNAME}.exe", i 0, p 0, i 0, p 0) i .r0'
-      ${If} $0 = 0
-        System::Call 'RSTRTMGR::RmGetList(i r6, *i .r1, *i 0, p 0, *i .r3) i .r0'
-        ${If} $0 = ${ARBOR_ERROR_MORE_DATA}
-          StrCpy $8 1
-        ${EndIf}
-      ${EndIf}
-      System::Call 'RSTRTMGR::RmEndSession(i r6)'
-    ${EndIf}
-    ${If} $8 = 1
-    ${AndIf} $9 < 60
-      ${If} $9 = 0
-        DetailPrint "Waiting for other programs (such as antivirus) to let go of ${PRODUCTNAME}..."
-      ${EndIf}
+  arbor_try_${ArborID}:
+    ClearErrors
+    Rename "$INSTDIR\${MAINBINARYNAME}.exe" "$INSTDIR\${MAINBINARYNAME}.exe.old"
+    ${If} ${Errors}
+    ${AndIf} $9 < 30
       IntOp $9 $9 + 1
       Sleep 1000
-      Goto arbor_check_${ArborID}
+      Goto arbor_try_${ArborID}
     ${EndIf}
-
+  ; Best effort: delete it now; if something still has it open, it goes later.
+  Delete "$INSTDIR\${MAINBINARYNAME}.exe.old"
+  arbor_done_${ArborID}:
   !undef ArborID
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
-  !insertmacro ArborLetGoOfAppFile
+  !insertmacro ArborCloseApp
+  !insertmacro ArborMoveOldAppAside
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  Delete "$INSTDIR\${MAINBINARYNAME}.exe.old"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  !insertmacro ArborLetGoOfAppFile
+  !insertmacro ArborCloseApp
+  !insertmacro ArborMoveOldAppAside
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  Delete "$INSTDIR\${MAINBINARYNAME}.exe.old"
 !macroend
