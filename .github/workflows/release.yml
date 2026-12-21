@@ -49,6 +49,22 @@ jobs:
         working-directory: app
         run: npm ci
 
+      # What's new comes from release-notes/<tag>.md (if there is one); the download line is added here.
+      - name: Release notes
+        id: notes
+        shell: bash
+        run: |
+          f="release-notes/${GITHUB_REF_NAME}.md"
+          v="${GITHUB_REF_NAME#v}"
+          {
+            echo 'body<<ARBOR_NOTES_END'
+            if [ -f "$f" ]; then cat "$f"; echo; fi
+            echo "**Download:** \`Arbor.iCloud_${v}_x64-setup.exe\` installs for you (no admin needed). Windows may say the publisher is unknown: choose More info > Run anyway. Arbor iCloud already installed? It offers this update by itself (Settings > Updates)."
+            echo
+            echo "Arbor iCloud is an independent project, not made by or affiliated with Apple."
+            echo 'ARBOR_NOTES_END'
+          } >> "$GITHUB_OUTPUT"
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -57,10 +73,8 @@ jobs:
         with:
           projectPath: app
           tagName: ${{ github.ref_name }}
-          releaseName: "Arbor iCloud ${{ github.ref_name }}"
-          releaseBody: |
-            Download **Arbor iCloud_..._x64-setup.exe** below and run it. Installed copies update themselves.
-            Windows may warn that the publisher is unknown (the installer isn't code-signed yet): choose More info > Run anyway.
+          releaseName: "Arbor iCloud __VERSION__"
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

@@ -17,9 +17,14 @@ signature matches the public key built into the app (`app/src-tauri/tauri.conf.j
 
 ## Each release
 
+1. Write what's new in `release-notes/v0.2.0.md` (short sections and bullets, like
+   `release-notes/v0.1.0.md`). The download line is added automatically.
+2. Set the version, commit, tag and push:
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\set-version.ps1 0.2.0
-git commit -am "Release 0.2.0"
+git add -A
+git commit -m "Release 0.2.0"
 git tag v0.2.0
 git push origin main v0.2.0
 ```
